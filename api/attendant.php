@@ -1,6 +1,6 @@
 <?php
 /**
- * API Operasional Lapangan (Juru Parkir Scanner Check-In/Out, Settlement 40:40:20 + Fee Rp1.000, & Dashboard Pemilik Lahan)
+ * API Operasional Lapangan (Juru Parkir Scanner Check-In/Out, Settlement 40:30:30 + Booking Fee Rp1.000, & Dashboard Pemilik Lahan)
  */
 declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
@@ -277,14 +277,14 @@ try {
             : 'Bagi Hasil Pemilik (40%) #' . $booking['booking_code'];
         logWalletTx($pdo, $landownerId, (int)$booking['id'], 'REVENUE_SHARE', $split['share_landowner'], $ownerNewBal, $ownerTxDesc);
 
-        // Credit Attendant
+        // Credit Attendant (30% reguler OR Pool Rp750 + 30% overstay)
         $aStmt = $pdo->prepare('SELECT wallet_balance FROM users WHERE id = ? FOR UPDATE');
         $aStmt->execute([$attendantId]);
         $jukirNewBal = (int)$aStmt->fetchColumn() + $split['share_jukir'];
         $pdo->prepare('UPDATE users SET wallet_balance = ? WHERE id = ?')->execute([$jukirNewBal, $attendantId]);
         $jukirTxDesc = $usedRuangPass
-            ? 'Alokasi Pool RuangPass Jukir (Rp1.000' . ($overstayFee > 0 ? ' + 40% Overstay' : '') . ') #' . $booking['booking_code']
-            : 'Upah Bagi Hasil Jukir (40%) #' . $booking['booking_code'];
+            ? 'Alokasi Pool RuangPass Jukir (Rp750' . ($overstayFee > 0 ? ' + 30% Overstay' : '') . ') #' . $booking['booking_code']
+            : 'Upah Bagi Hasil Jukir (30%) #' . $booking['booking_code'];
         logWalletTx($pdo, $attendantId, (int)$booking['id'], 'REVENUE_SHARE', $split['share_jukir'], $jukirNewBal, $jukirTxDesc);
 
         // Release slot
@@ -328,8 +328,8 @@ try {
             'duration'     => $durationLabel,
             'split'        => $split,
             'message'      => $usedRuangPass
-                ? 'Check-out RuangPass #' . $booking['booking_code'] . ' selesai. Alokasi mitra Rp1.000/pihak tercatat di db_parkir.'
-                : 'Check-out #' . $booking['booking_code'] . ' selesai! Bagi hasil 40:40:20 + Fee Rp' . number_format($split['platform_fee'], 0, ',', '.') . ' tersalurkan.',
+                ? 'Check-out RuangPass #' . $booking['booking_code'] . ' selesai. Alokasi Pool 40:30:30 (Pemilik Rp1.000, Jukir Rp750) tercatat di db_parkir.'
+                : 'Check-out #' . $booking['booking_code'] . ' selesai! Bagi hasil 40:30:30 + Booking Fee Rp' . number_format($split['platform_fee'], 0, ',', '.') . ' tersalurkan.',
         ]);
     }
 

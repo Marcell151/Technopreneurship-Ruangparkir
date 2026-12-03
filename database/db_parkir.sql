@@ -1,7 +1,8 @@
 -- ============================================================================
 -- DATABASE: db_parkir — RuangParkir ("Berbagi Ruang, Parkir Lebih Tenang.")
 -- Sistem Web Responsif (PWA) Marketplace Parkir Komunitas — Final UAS SSI4143
--- Skema Relasional Normalisasi 3NF (9 Tabel) — MySQL / MariaDB (InnoDB, utf8mb4)
+-- Skema Relasional Normalisasi 3NF (9 Tabel — Fokus Layanan Parkir Inti 3 Pihak)
+-- Ketetapan Final: Bagi Hasil 40:30:30 + Booking Fee Rp1.000 + RuangPass Rp50.000
 -- ============================================================================
 
 SET NAMES utf8mb4;
@@ -80,34 +81,15 @@ CREATE TABLE `parking_spots` (
   CONSTRAINT `fk_spots_attendant` FOREIGN KEY (`attendant_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 3. TABEL PROMOSI UMKM SEKITAR (FEATURED MERCHANT — Rp100.000/BLN)
-CREATE TABLE `umkm_merchants` (
-  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `spot_id` INT UNSIGNED NOT NULL,
-  `name` VARCHAR(120) NOT NULL,
-  `category` VARCHAR(60) NOT NULL,
-  `distance_label` VARCHAR(80) NOT NULL,
-  `promo_title` VARCHAR(120) NOT NULL,
-  `promo_desc` TEXT NOT NULL,
-  `promo_code` VARCHAR(30) NOT NULL,
-  `open_hours` VARCHAR(50) NOT NULL,
-  `monthly_fee` INT NOT NULL DEFAULT 100000,
-  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
-  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  KEY `idx_umkm_spot` (`spot_id`),
-  CONSTRAINT `fk_umkm_spot` FOREIGN KEY (`spot_id`) REFERENCES `parking_spots`(`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 4. TABEL LANGGANAN RUANGPASS (Rp55.000 / 20x PARKIR MOTOR)
+-- 3. TABEL LANGGANAN MEMBERSHIP RUANGPASS (Rp50.000 / 20x PARKIR MOTOR — ALOKASI 40:30:30)
 CREATE TABLE `ruangpass_subscriptions` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `user_id` INT UNSIGNED NOT NULL,
-  `price_paid` INT NOT NULL DEFAULT 55000,
+  `price_paid` INT NOT NULL DEFAULT 50000,
   `total_quota` INT NOT NULL DEFAULT 20,
   `remaining_quota` INT NOT NULL DEFAULT 20,
   `landowner_pool` INT NOT NULL DEFAULT 20000,
-  `jukir_pool` INT NOT NULL DEFAULT 20000,
+  `jukir_pool` INT NOT NULL DEFAULT 15000,
   `platform_margin` INT NOT NULL DEFAULT 15000,
   `payment_method` ENUM('SALDO','QRIS') NOT NULL DEFAULT 'SALDO',
   `status` ENUM('ACTIVE','EXPIRED','DEPLETED') NOT NULL DEFAULT 'ACTIVE',
@@ -119,7 +101,7 @@ CREATE TABLE `ruangpass_subscriptions` (
   CONSTRAINT `fk_rp_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 5. TABEL BOOKING & TRANSAKSI PARKIR (ARGOMETER SERVER-SIDE & SPLIT 40:40:20 + FEE Rp1.000)
+-- 4. TABEL BOOKING & TRANSAKSI PARKIR (ARGOMETER SERVER-SIDE & SPLIT 40:30:30 + BOOKING FEE Rp1.000)
 CREATE TABLE `bookings` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `booking_code` VARCHAR(20) NOT NULL,
@@ -273,36 +255,20 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'https://images.unsplash.com/photo-1568605117036-5fe5e7bab0b7?w=600&auto=format&fit=crop&q=80',
  '28%', '48%', -7.9702000, 112.6224000, 4.70, 31, 1);
 
-INSERT INTO `umkm_merchants` (`id`, `spot_id`, `name`, `category`, `distance_label`, `promo_title`, `promo_desc`, `promo_code`, `open_hours`, `monthly_fee`, `is_active`) VALUES
-(1, 1, 'Kedai Kopi Suhat 45', 'Kopi & Camilan', '50m dari Garasi Pak Budi',
- 'Diskon 15% Semua Kopi Susu',
- 'Tunjukkan E-Tiket aktif RuangParkir di kasir untuk menikmati potongan 15% seluruh menu kopi & snack.',
- 'RP-KOPI15', '08.00 – 23.00 WIB', 100000, 1),
-
-(2, 2, 'Warung Lalapan & Bakso Cak Mat', 'Kuliner Malang', '80m dari Garasi Bu Rina',
- 'Gratis Es Teh Manis',
- 'Gratis 1 Es Teh Manis untuk setiap pembelian paket lalapan atau bakso dengan menunjukkan E-Tiket RuangParkir.',
- 'RP-CAKMAT', '10.00 – 22.00 WIB', 100000, 1),
-
-(3, 3, 'Roti Bakar Senja Klojen', 'Kafe & Hangout', '60m dari Lahan Merbabu',
- 'Potongan Rp5.000 (Min. Rp30rb)',
- 'Berlaku khusus pengunjung parkir motor RuangParkir di Lahan Merbabu No. 8.',
- 'RP-SENJA5K', '15.00 – 23.00 WIB', 100000, 1);
-
--- Kendaraan aktif di Garasi Pak Budi + riwayat selesai Driver (sesuai Tabel 10.1)
+-- Kendaraan aktif di Garasi Pak Budi + riwayat selesai Driver (sesuai Tabel 10.1: 40:30:30 + Booking Fee Rp1.000)
 INSERT INTO `bookings` (`booking_code`, `driver_id`, `spot_id`, `attendant_id`, `vehicle_type`, `vehicle_label`, `plate_number`, `slot_label`, `planned_duration_hours`, `payment_method`, `promo_code`, `used_ruangpass`, `base_parking_tariff`, `platform_fee`, `overstay_hours`, `overstay_fee`, `total_user_paid`, `share_landowner`, `share_jukir`, `share_platform`, `status`, `checked_in_at`, `checked_out_at`, `actual_duration_label`) VALUES
 ('RP-81001', 4, 1, 3, 'MOBIL', 'Honda HR-V Putih', 'B 4410 KLA', 'Slot A-01', 3, 'SALDO', NULL, 0, 8000, 1000, 0, 0, 9000, 0, 0, 0, 'ACTIVE', DATE_SUB(NOW(), INTERVAL 105 MINUTE), NULL, NULL),
 ('RP-81002', 4, 1, 3, 'MOTOR', 'Vario 160 Merah',  'N 8892 XY',  'Slot M-01', 3, 'QRIS',  NULL, 0, 3000, 1000, 0, 0, 4000, 0, 0, 0, 'ACTIVE', DATE_SUB(NOW(), INTERVAL 30 MINUTE),  NULL, NULL),
-('RP-77102', 1, 2, 3, 'MOBIL', 'Mobil Pribadi',    'N 1234 ABC', 'Slot A-02', 2, 'SALDO', NULL, 0, 8000, 1000, 0, 0, 9000, 3200, 3200, 2600, 'FINISHED', DATE_SUB(NOW(), INTERVAL 26 HOUR), DATE_SUB(NOW(), INTERVAL 24 HOUR), '2 Jam (Flat)'),
-('RP-65901', 1, 1, 3, 'MOTOR', 'Motor Pribadi',    'N 8892 XY',  'Slot M-02', 5, 'SALDO', NULL, 0, 3000, 1000, 2, 2000, 6000, 2000, 2000, 2000, 'FINISHED', DATE_SUB(NOW(), INTERVAL 53 HOUR), DATE_SUB(NOW(), INTERVAL 48 HOUR), '5 Jam (+2 Jam)');
+('RP-77102', 1, 2, 3, 'MOBIL', 'Mobil Pribadi',    'N 1234 ABC', 'Slot A-02', 2, 'SALDO', NULL, 0, 8000, 1000, 0, 0, 9000, 3200, 2400, 3400, 'FINISHED', DATE_SUB(NOW(), INTERVAL 26 HOUR), DATE_SUB(NOW(), INTERVAL 24 HOUR), '2 Jam (Flat)'),
+('RP-65901', 1, 1, 3, 'MOTOR', 'Motor Pribadi',    'N 8892 XY',  'Slot M-02', 5, 'SALDO', NULL, 0, 3000, 1000, 2, 2000, 6000, 2000, 1500, 2500, 'FINISHED', DATE_SUB(NOW(), INTERVAL 53 HOUR), DATE_SUB(NOW(), INTERVAL 48 HOUR), '5 Jam (+2 Jam)');
 
 INSERT INTO `bookmarks` (`user_id`, `spot_id`) VALUES (1, 1);
 
 INSERT INTO `wallet_transactions` (`user_id`, `booking_id`, `tx_type`, `amount`, `balance_after`, `description`) VALUES
 (1, NULL, 'TOPUP',         90000,  90000,  'Top Up Saldo RuangPay Awal'),
-(1, 3,    'BOOKING_PAY',   -9000,  81000,  'Pembayaran Parkir #RP-77102 (Mobil Flat 3 Jam + Fee Rp1.000)'),
-(1, 4,    'BOOKING_PAY',   -6000,  75000,  'Pembayaran Parkir #RP-65901 (Motor 5 Jam + Fee Rp1.000)'),
+(1, 3,    'BOOKING_PAY',   -9000,  81000,  'Pembayaran Parkir #RP-77102 (Mobil Flat 3 Jam + Booking Fee Rp1.000)'),
+(1, 4,    'BOOKING_PAY',   -6000,  75000,  'Pembayaran Parkir #RP-65901 (Motor 5 Jam + Booking Fee Rp1.000)'),
 (2, 3,    'REVENUE_SHARE',  3200, 338000,  'Bagi Hasil Pemilik 40% Transaksi #RP-77102'),
 (2, 4,    'REVENUE_SHARE',  2000, 340000,  'Bagi Hasil Pemilik 40% Transaksi #RP-65901'),
-(3, 3,    'REVENUE_SHARE',  3200,  46000,  'Upah Bagi Hasil Jukir 40% Transaksi #RP-77102'),
-(3, 4,    'REVENUE_SHARE',  2000,  48000,  'Upah Bagi Hasil Jukir 40% Transaksi #RP-65901');
+(3, 3,    'REVENUE_SHARE',  2400,  46500,  'Upah Bagi Hasil Jukir 30% Transaksi #RP-77102'),
+(3, 4,    'REVENUE_SHARE',  1500,  48000,  'Upah Bagi Hasil Jukir 30% Transaksi #RP-65901');

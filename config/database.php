@@ -51,18 +51,19 @@ define('MIDTRANS_SNAP_JS', $mtIsProd ? 'https://app.midtrans.com/snap/snap.js' :
 define('MIDTRANS_SNAP_API', $mtIsProd ? 'https://app.midtrans.com/snap/v1/transactions' : 'https://app.sandbox.midtrans.com/snap/v1/transactions');
 define('MIDTRANS_STATUS_API', $mtIsProd ? 'https://api.midtrans.com/v2' : 'https://api.sandbox.midtrans.com/v2');
 
-// Konstanta Bisnis Final UAS (Tabel 10.1 & Bab X)
-const RP_PLATFORM_FEE        = 1000;
-const RP_TARIFF_MOTOR_FLAT   = 3000;
-const RP_TARIFF_MOBIL_FLAT   = 8000;
-const RP_OVERSTAY_PER_HOUR   = 1000;
-const RP_RUANGPASS_PRICE     = 55000;
-const RP_RUANGPASS_QUOTA     = 20;
-const RP_RUANGPASS_OWNER_POOL = 20000;
-const RP_RUANGPASS_JUKIR_POOL = 20000;
-const RP_RUANGPASS_PLATFORM  = 15000;
-const RP_RUANGPASS_PER_USE   = 1000;
-const RP_MIN_WITHDRAW        = 50000;
+// Konstanta Bisnis Final UAS (Revisi Kelompok: 40:30:30 + Booking Fee Rp1.000 + Membership Rp50.000)
+const RP_PLATFORM_FEE         = 1000;  // Booking Fee 100% Platform
+const RP_TARIFF_MOTOR_FLAT    = 3000;  // Flat 1–3 Jam Awal Motor
+const RP_TARIFF_MOBIL_FLAT    = 8000;  // Flat 1–3 Jam Awal Mobil
+const RP_OVERSTAY_PER_HOUR    = 1000;  // +Rp1.000/jam > 3 jam
+const RP_RUANGPASS_PRICE      = 50000; // Rp50.000/bulan untuk 20x motor (Rp2.500/parkir)
+const RP_RUANGPASS_QUOTA      = 20;
+const RP_RUANGPASS_OWNER_POOL = 20000; // 40% dari Rp50.000 (Rp1.000/parkir)
+const RP_RUANGPASS_JUKIR_POOL = 15000; // 30% dari Rp50.000 (Rp750/parkir)
+const RP_RUANGPASS_PLATFORM   = 15000; // 30% dari Rp50.000 (Rp750/parkir)
+const RP_RUANGPASS_OWNER_USE  = 1000;  // Pool Pemilik per transaksi RuangPass
+const RP_RUANGPASS_JUKIR_USE  = 750;   // Pool Jukir per transaksi RuangPass
+const RP_MIN_WITHDRAW         = 50000;
 
 function getDB(): PDO
 {
@@ -114,22 +115,22 @@ function requireAuthUser(PDO $pdo): array
 }
 
 /**
- * Single Source of Truth perhitungan bagi hasil 40:40:20 + Fee Rp1.000 (Tabel 10.1) & RuangPass
+ * Single Source of Truth perhitungan bagi hasil 40:30:30 + Booking Fee Rp1.000 (Tabel 10.1) & RuangPass Rp50.000
  */
 function calculateSplitServer(int $baseParkingTariff, int $overstayFee, int $platformFeeApplied, bool $usedRuangPass): array
 {
     if ($usedRuangPass) {
         $ovLandowner = (int)round($overstayFee * 0.4);
-        $ovJukir     = (int)round($overstayFee * 0.4);
-        $ovPlatform  = (int)round($overstayFee * 0.2);
+        $ovJukir     = (int)round($overstayFee * 0.3);
+        $ovPlatform  = (int)round($overstayFee * 0.3);
         return [
             'base_parking_tariff'  => 0,
             'overstay_fee'         => $overstayFee,
             'total_parking_tariff' => $overstayFee,
             'platform_fee'         => 0,
             'total_user_paid'      => $overstayFee,
-            'share_landowner'      => RP_RUANGPASS_PER_USE + $ovLandowner,
-            'share_jukir'          => RP_RUANGPASS_PER_USE + $ovJukir,
+            'share_landowner'      => RP_RUANGPASS_OWNER_USE + $ovLandowner,
+            'share_jukir'          => RP_RUANGPASS_JUKIR_USE + $ovJukir,
             'platform_commission'  => $ovPlatform,
             'share_platform'       => $ovPlatform,
             'used_ruangpass'       => true,
@@ -138,8 +139,8 @@ function calculateSplitServer(int $baseParkingTariff, int $overstayFee, int $pla
 
     $totalParkingTariff = $baseParkingTariff + $overstayFee;
     $shareLandowner     = (int)round($totalParkingTariff * 0.4);
-    $shareJukir         = (int)round($totalParkingTariff * 0.4);
-    $platformCommission = (int)round($totalParkingTariff * 0.2);
+    $shareJukir         = (int)round($totalParkingTariff * 0.3);
+    $platformCommission = (int)round($totalParkingTariff * 0.3);
     $sharePlatform      = $platformCommission + $platformFeeApplied;
     $totalUserPaid      = $totalParkingTariff + $platformFeeApplied;
 

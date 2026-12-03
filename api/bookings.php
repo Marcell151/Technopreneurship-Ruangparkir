@@ -231,7 +231,7 @@ try {
                 'BOOKING_PAY',
                 -$totalNow,
                 $balance,
-                'Deposit Parkir #' . $bookingCode . ' (' . $vehicleType . ' Flat 3 Jam + Fee Rp' . number_format($platformFee, 0, ',', '.') . ')'
+                'Deposit Parkir #' . $bookingCode . ' (' . $vehicleType . ' Flat 3 Jam + Booking Fee Rp' . number_format($platformFee, 0, ',', '.') . ')'
             );
         }
 

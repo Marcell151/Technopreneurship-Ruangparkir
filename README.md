@@ -9,10 +9,10 @@ Sistem aplikasi nyata berbasis **PHP 8 + MySQL (`db_parkir`) + PWA Responsif** u
 - **Tombol Akses Cepat Login (1-Klik)**: Tersedia 3 tombol cepat di halaman Login (Pengemudi, Pemilik Lahan, Juru Parkir) yang tetap melalui autentikasi API `bcrypt` & sesi PHP asli.
 - **Mode Tampilan Ganda (Default Web Responsif Penuh + Tombol `Mode HP`)**: Tampil penuh & luas pada laptop/desktop dengan tata letak 2 kolom, dilengkapi tombol **Mode HP** 1-klik di navbar untuk pratinjau ukuran smartphone (`390×844`), dan otomatis layar penuh di HP asli.
 - **Autentikasi & RBAC Asli (Tanpa Ganti Akun Instan)**: Login & registrasi dengan hash `bcrypt`, sesi PHP aman, pembatasan hak akses ketat per peran di server (`DRIVER`, `LANDOWNER`, `ATTENDANT`), edit profil & ganti PIN, serta logout.
-- **Alur Transaksi Lengkap Lintas 3 Peran**:
-  - **Pengemudi**: Cari garasi di peta, filter kendaraan, promo UMKM sekitar, reservasi deposit flat 1–3 jam + Biaya Layanan Rp1.000, kode promo bebas fee (`HEMAT1K`), langganan **RuangPass** (`Rp55.000/20x motor`), batalkan pesanan + refund otomatis, hubungi jukir, dan ulasan bintang 1–5 (otomatis *QC flag* jika `< 3` bintang).
-  - **Pemilik Lahan**: Kontrol Buka/Tutup garasi, tambah garasi baru, atur kuota slot Mobil/Motor, pantau kendaraan aktif real-time, mutasi bagi hasil **40% utuh**, dan tarik dana (min. Rp50.000).
-  - **Juru Parkir**: Terminal Pos Scanner QR + verifikasi manual kode booking cadangan, argometer server-side, dan settlement otomatis **40:40:20 + Fee Rp1.000** sesuai Tabel 10.1.
+- **Alur Transaksi Lengkap Lintas 3 Peran (Fokus Layanan Parkir Inti — Bagi Hasil 40:30:30)**:
+  - **Pengemudi**: Cari garasi di peta OpenStreetMap + GPS, filter kendaraan, reservasi deposit flat 1–3 jam + **Booking Fee Rp1.000**, kode promo bebas Booking Fee (`HEMAT1K`), **Membership RuangPass** (`Rp50.000/20x motor` = `Rp2.500/parkir`, alokasi `40:30:30`), batalkan pesanan + refund otomatis, hubungi jukir, dan ulasan bintang 1–5 (otomatis *QC flag* jika `< 3` bintang).
+  - **Pemilik Lahan**: Kontrol Buka/Tutup garasi, tambah garasi baru dengan GPS, atur kuota slot Mobil/Motor, pantau kendaraan aktif real-time, mutasi bagi hasil **40% utuh**, dan tarik dana (min. Rp50.000).
+  - **Juru Parkir**: Terminal Pos Scanner QR (kamera `jsQR` + verifikasi manual kode booking cadangan), argometer server-side, dan settlement otomatis **40% Pemilik : 30% Jukir : 30% Platform + Booking Fee Rp1.000** sesuai Tabel 10.1.
 
 ## Instalasi di XAMPP
 1. Aktifkan **Apache** & **MySQL** di XAMPP.

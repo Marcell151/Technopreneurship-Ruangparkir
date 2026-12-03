@@ -1,6 +1,6 @@
 <?php
 /**
- * API Lahan Parkir Warga (Spots), Promosi UMKM Sekitar, & Bookmark
+ * API Lahan Parkir Warga (Spots) & Bookmark — Fokus Layanan Parkir Inti
  */
 declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
@@ -11,40 +11,17 @@ $action = $_GET['action'] ?? 'list';
 try {
     if ($action === 'list') {
         $rows = $pdo->query(
-            'SELECT p.*,
-                    u.id AS umkm_id, u.name AS umkm_name, u.category AS umkm_category,
-                    u.distance_label AS umkm_distance, u.promo_title AS umkm_promo_title,
-                    u.promo_desc AS umkm_promo_desc, u.promo_code AS umkm_promo_code,
-                    u.open_hours AS umkm_hours, u.monthly_fee AS umkm_fee
+            'SELECT p.*
              FROM parking_spots p
-             LEFT JOIN umkm_merchants u ON u.spot_id = p.id AND u.is_active = 1
              ORDER BY p.distance_m ASC, p.id ASC'
         )->fetchAll();
 
         $spots = [];
-        $umkmList = [];
         foreach ($rows as $r) {
             $availCar  = max(0, (int)$r['slots_car'] - (int)$r['occupied_car']);
             $availBike = max(0, (int)$r['slots_bike'] - (int)$r['occupied_bike']);
             $availMain = ($r['category'] === 'Motor') ? $availBike : ($availCar > 0 ? $availCar : $availBike);
             $totalMain = ($r['category'] === 'Motor') ? (int)$r['slots_bike'] : (int)$r['slots_car'];
-
-            $umkmObj = null;
-            if (!empty($r['umkm_id'])) {
-                $umkmObj = [
-                    'id'          => (int)$r['umkm_id'],
-                    'spotId'      => (int)$r['id'],
-                    'name'        => $r['umkm_name'],
-                    'category'    => $r['umkm_category'],
-                    'distance'    => $r['umkm_distance'],
-                    'promoTitle'  => $r['umkm_promo_title'],
-                    'promoDesc'   => $r['umkm_promo_desc'],
-                    'promoCode'   => $r['umkm_promo_code'],
-                    'hours'       => $r['umkm_hours'],
-                    'monthlyFee'  => (int)$r['umkm_fee'],
-                ];
-                $umkmList[] = $umkmObj;
-            }
 
             $spots[] = [
                 'id'             => (int)$r['id'],
@@ -77,11 +54,10 @@ try {
                 'lat'            => isset($r['latitude']) ? (float)$r['latitude'] : -7.9428,
                 'lng'            => isset($r['longitude']) ? (float)$r['longitude'] : 112.6163,
                 'isOpen'         => (bool)$r['is_open'],
-                'umkm'           => $umkmObj,
             ];
         }
 
-        jsonResponse(['ok' => true, 'spots' => $spots, 'umkm' => $umkmList]);
+        jsonResponse(['ok' => true, 'spots' => $spots]);
     }
 
     if ($action === 'create') {

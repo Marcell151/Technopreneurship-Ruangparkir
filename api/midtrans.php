@@ -255,10 +255,10 @@ try {
             ];
             if ($platformFee > 0) {
                 $items[] = [
-                    'id'       => 'PLATFORM-FEE',
+                    'id'       => 'BOOKING-FEE',
                     'price'    => $platformFee,
                     'quantity' => 1,
-                    'name'     => 'Biaya Layanan Aplikasi RuangParkir',
+                    'name'     => 'Booking Fee RuangParkir',
                 ];
             }
             $metaPayload = [

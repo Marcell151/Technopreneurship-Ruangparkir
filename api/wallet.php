@@ -1,6 +1,6 @@
 <?php
 /**
- * API Dompet RuangPay (Top Up), Pencairan Saldo Pemilik Lahan (Min. Rp50.000), & Pembelian RuangPass (Rp55.000/20x Motor)
+ * API Dompet RuangPay (Top Up), Pencairan Saldo Pemilik Lahan (Min. Rp50.000), & Pembelian Membership RuangPass (Rp50.000/20x Motor)
  */
 declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
@@ -92,7 +92,7 @@ try {
                 jsonResponse([
                     'ok'      => false,
                     'code'    => 'INSUFFICIENT_BALANCE',
-                    'message' => 'Saldo RuangPay kurang untuk RuangPass (Rp 55.000). Silakan Top Up terlebih dahulu.',
+                    'message' => 'Saldo RuangPay kurang untuk Membership RuangPass (Rp 50.000). Silakan Top Up terlebih dahulu.',
                 ], 402);
             }
             $bal -= RP_RUANGPASS_PRICE;
