@@ -1,6 +1,7 @@
 <?php
 /**
- * API Dompet RuangPay (Top Up), Pencairan Saldo Pemilik Lahan (Min. Rp50.000), & Pembelian Membership RuangPass (Rp50.000/20x Motor)
+ * API Dompet RuangPay (Top Up), Pencairan Saldo Mitra Pemilik Lahan & Juru Parkir (Min. Rp50.000),
+ * serta Pembelian Membership RuangPass (Rp50.000/20x Motor)
  */
 declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
@@ -37,31 +38,37 @@ try {
     }
 
     if ($action === 'withdraw') {
-        if ($user['role'] !== 'LANDOWNER') {
-            jsonResponse(['ok' => false, 'message' => 'Pencairan saldo mitra hanya tersedia untuk Pemilik Lahan.'], 403);
+        if (!in_array($user['role'], ['LANDOWNER', 'ATTENDANT'], true)) {
+            jsonResponse(['ok' => false, 'message' => 'Pencairan saldo hanya tersedia untuk Mitra Pemilik Lahan dan Juru Parkir.'], 403);
         }
         $data = getJsonBody();
         $amount = (int)($data['amount'] ?? 0);
         if ($amount < RP_MIN_WITHDRAW) {
-            jsonResponse(['ok' => false, 'message' => 'Minimal pencairan saldo mitra sesuai SOP adalah Rp 50.000.'], 422);
+            jsonResponse(['ok' => false, 'message' => 'Minimal pencairan dana sesuai ketentuan adalah Rp 50.000.'], 422);
         }
 
         $pdo->beginTransaction();
-        $uStmt = $pdo->prepare('SELECT wallet_balance, bank_info, name FROM users WHERE id = ? FOR UPDATE');
+        $uStmt = $pdo->prepare('SELECT wallet_balance, bank_info, name, role FROM users WHERE id = ? FOR UPDATE');
         $uStmt->execute([$user['id']]);
         $u = $uStmt->fetch();
         $bal = (int)$u['wallet_balance'];
         if ($bal < $amount) {
             $pdo->rollBack();
-            jsonResponse(['ok' => false, 'message' => 'Saldo tertampung tidak mencukupi.'], 402);
+            jsonResponse(['ok' => false, 'message' => 'Saldo tersedia tidak mencukupi untuk penarikan ini.'], 402);
         }
 
         $newBal = $bal - $amount;
-        $bank = $u['bank_info'] ?: ('BCA 8820-192-331 (' . $u['name'] . ')');
+        $bank = trim((string)($u['bank_info'] ?? ''));
+        if ($bank === '') {
+            $pdo->rollBack();
+            jsonResponse(['ok' => false, 'message' => 'Harap lengkapi rekening bank / e-wallet di menu Profil sebelum menarik dana.'], 422);
+        }
+
+        $roleLabel = $u['role'] === 'ATTENDANT' ? 'Upah Juru Parkir' : 'Saldo Pemilik Lahan';
         $pdo->prepare('UPDATE users SET wallet_balance = ? WHERE id = ?')->execute([$newBal, $user['id']]);
         $pdo->prepare("INSERT INTO withdrawals (user_id, amount, bank_account, status) VALUES (?, ?, ?, 'PROCESSED')")
             ->execute([$user['id'], $amount, $bank]);
-        logWalletTx($pdo, $user['id'], null, 'WITHDRAW', -$amount, $newBal, 'Pencairan Saldo Mitra ke ' . $bank);
+        logWalletTx($pdo, $user['id'], null, 'WITHDRAW', -$amount, $newBal, 'Pencairan ' . $roleLabel . ' ke ' . $bank);
         $pdo->commit();
 
         jsonResponse([
@@ -100,7 +107,6 @@ try {
             logWalletTx($pdo, $user['id'], null, 'RUANGPASS_BUY', -RP_RUANGPASS_PRICE, $bal, 'Pembelian Paket Langganan RuangPass (20x Parkir Motor)');
         }
 
-        // Check existing active RuangPass to top up quota or insert new
         $rpStmt = $pdo->prepare(
             "SELECT * FROM ruangpass_subscriptions WHERE user_id = ? AND status = 'ACTIVE' AND expires_at >= NOW() ORDER BY id DESC LIMIT 1 FOR UPDATE"
         );
@@ -145,10 +151,17 @@ try {
         ]);
     }
 
-    // Default: logs
-    $stmt = $pdo->prepare('SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 20');
+    // Default: logs + withdrawals
+    $stmt = $pdo->prepare('SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 25');
     $stmt->execute([$user['id']]);
-    jsonResponse(['ok' => true, 'logs' => $stmt->fetchAll()]);
+    $wStmt = $pdo->prepare('SELECT id, amount, bank_account, status, created_at FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 10');
+    $wStmt->execute([$user['id']]);
+
+    jsonResponse([
+        'ok'          => true,
+        'logs'        => $stmt->fetchAll(),
+        'withdrawals' => $wStmt->fetchAll(),
+    ]);
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();

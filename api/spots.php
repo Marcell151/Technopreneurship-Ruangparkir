@@ -1,6 +1,6 @@
 <?php
 /**
- * API Lahan Parkir Warga (Spots) & Bookmark — Fokus Layanan Parkir Inti
+ * API Lahan Parkir Warga (Spots), Daftar Petugas, Ulasan, & Bookmark — Fokus Layanan Parkir Inti
  */
 declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
@@ -11,10 +11,37 @@ $action = $_GET['action'] ?? 'list';
 try {
     if ($action === 'list') {
         $rows = $pdo->query(
-            'SELECT p.*
+            'SELECT p.*, u.name AS landowner_name
              FROM parking_spots p
+             LEFT JOIN users u ON u.id = p.landowner_id
              ORDER BY p.distance_m ASC, p.id ASC'
         )->fetchAll();
+
+        // Ambil ulasan nyata per lahan dalam satu query efisien
+        $revRows = $pdo->query(
+            'SELECT r.spot_id, r.rating, r.feedback_tags, r.comment, r.created_at,
+                    u.name AS driver_name, u.avatar_text
+             FROM reviews r
+             JOIN users u ON u.id = r.driver_id
+             ORDER BY r.id DESC'
+        )->fetchAll();
+        $reviewsBySpot = [];
+        foreach ($revRows as $rv) {
+            $sid = (int)$rv['spot_id'];
+            if (!isset($reviewsBySpot[$sid])) {
+                $reviewsBySpot[$sid] = [];
+            }
+            if (count($reviewsBySpot[$sid]) < 5) {
+                $reviewsBySpot[$sid][] = [
+                    'driverName'   => $rv['driver_name'],
+                    'avatarText'   => $rv['avatar_text'],
+                    'rating'       => (int)$rv['rating'],
+                    'feedbackTags' => $rv['feedback_tags'] ? array_values(array_filter(array_map('trim', explode(',', $rv['feedback_tags'])))) : [],
+                    'comment'      => $rv['comment'] ?: '',
+                    'date'         => date('d M Y', strtotime($rv['created_at'])),
+                ];
+            }
+        }
 
         $spots = [];
         foreach ($rows as $r) {
@@ -22,10 +49,13 @@ try {
             $availBike = max(0, (int)$r['slots_bike'] - (int)$r['occupied_bike']);
             $availMain = ($r['category'] === 'Motor') ? $availBike : ($availCar > 0 ? $availCar : $availBike);
             $totalMain = ($r['category'] === 'Motor') ? (int)$r['slots_bike'] : (int)$r['slots_car'];
+            $sid = (int)$r['id'];
 
             $spots[] = [
-                'id'             => (int)$r['id'],
+                'id'             => $sid,
                 'landownerId'    => (int)$r['landowner_id'],
+                'landownerName'  => $r['landowner_name'] ?: 'Mitra Pemilik Lahan',
+                'attendantId'    => $r['attendant_id'] ? (int)$r['attendant_id'] : null,
                 'name'           => $r['name'],
                 'shortName'      => $r['short_name'],
                 'category'       => $r['category'],
@@ -43,6 +73,7 @@ try {
                 'totalSlots'     => max(1, $totalMain),
                 'rating'         => (float)$r['rating_avg'],
                 'reviews'        => (int)$r['reviews_count'],
+                'recentReviews'  => $reviewsBySpot[$sid] ?? [],
                 'priceMotor'     => (int)$r['price_motor'],
                 'priceMobil'     => (int)$r['price_mobil'],
                 'jukirName'      => $r['jukir_label'],
@@ -54,10 +85,26 @@ try {
                 'lat'            => isset($r['latitude']) ? (float)$r['latitude'] : -7.9428,
                 'lng'            => isset($r['longitude']) ? (float)$r['longitude'] : 112.6163,
                 'isOpen'         => (bool)$r['is_open'],
+                'isFull'         => ($availCar <= 0 && $availBike <= 0),
             ];
         }
 
         jsonResponse(['ok' => true, 'spots' => $spots]);
+    }
+
+    if ($action === 'attendants') {
+        $rows = $pdo->query(
+            "SELECT id, name, phone, attendant_code, shift_schedule
+             FROM users WHERE role = 'ATTENDANT' ORDER BY id ASC"
+        )->fetchAll();
+        $list = array_map(fn($a) => [
+            'id'            => (int)$a['id'],
+            'name'          => $a['name'],
+            'phone'         => $a['phone'],
+            'attendantCode' => $a['attendant_code'] ?: ('JK-0' . $a['id']),
+            'shiftSchedule' => $a['shift_schedule'] ?: 'Shift Penuh (07:00–21:00)',
+        ], $rows);
+        jsonResponse(['ok' => true, 'attendants' => $list]);
     }
 
     if ($action === 'create') {
@@ -66,15 +113,36 @@ try {
             jsonResponse(['ok' => false, 'message' => 'Hanya akun Pemilik Lahan yang dapat mendaftarkan garasi baru.'], 403);
         }
         $data = getJsonBody();
-        $name       = trim((string)($data['name'] ?? ''));
-        $address    = trim((string)($data['address'] ?? ''));
-        $accessNote = trim((string)($data['access_note'] ?? $address));
-        $slotsCar   = max(0, (int)($data['slots_car'] ?? 2));
-        $slotsBike  = max(0, (int)($data['slots_bike'] ?? 5));
+        $name        = trim((string)($data['name'] ?? ''));
+        $address     = trim((string)($data['address'] ?? ''));
+        $accessNote  = trim((string)($data['access_note'] ?? $address));
+        $slotsCar    = max(0, (int)($data['slots_car'] ?? 2));
+        $slotsBike   = max(0, (int)($data['slots_bike'] ?? 5));
+        $attendantId = (int)($data['attendant_id'] ?? 0);
+        $facilities  = is_array($data['facilities'] ?? null) && count($data['facilities']) > 0
+            ? array_values(array_filter(array_map('trim', $data['facilities'])))
+            : ['Mitra Terverifikasi', 'Dijaga Jukir', 'Akses Mudah'];
 
         if ($name === '' || $address === '' || ($slotsCar + $slotsBike) <= 0) {
             jsonResponse(['ok' => false, 'message' => 'Nama lahan, alamat, dan minimal 1 slot wajib diisi.'], 422);
         }
+
+        // Ambil petugas juru parkir valid dari database
+        if ($attendantId > 0) {
+            $aStmt = $pdo->prepare("SELECT id, name, phone, attendant_code FROM users WHERE id = ? AND role = 'ATTENDANT' LIMIT 1");
+            $aStmt->execute([$attendantId]);
+            $att = $aStmt->fetch();
+        } else {
+            $att = false;
+        }
+        if (!$att) {
+            $att = $pdo->query("SELECT id, name, phone, attendant_code FROM users WHERE role = 'ATTENDANT' ORDER BY id ASC LIMIT 1")->fetch();
+        }
+        $realAttId = $att ? (int)$att['id'] : null;
+        $jukirLabel = $att
+            ? ($att['name'] . ' (ID: ' . ($att['attendant_code'] ?: 'JK-01') . ')')
+            : 'Petugas Juru Parkir Resmi';
+        $jukirPhone = $att ? $att['phone'] : '0878-9988-7766';
 
         $shortName = implode(' ', array_slice(preg_split('/\s+/', $name), 0, 2));
         $category  = $slotsCar > 0 ? 'Mobil' : 'Motor';
@@ -91,34 +159,41 @@ try {
              (landowner_id, attendant_id, name, short_name, category, address, access_note, distance_m,
               slots_car, slots_bike, occupied_car, occupied_bike, price_motor, price_mobil,
               jukir_label, jukir_phone, facilities_json, photo_url, map_top, map_left, latitude, longitude, rating_avg, reviews_count, is_open)
-             VALUES (?, 3, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 5.00, 1, 1)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 5.00, 0, 1)'
         );
         $stmt->execute([
             $user['id'],
+            $realAttId,
             $name,
             $shortName,
             $category,
             $address,
             $accessNote,
-            280 + ($cnt * 60),
+            260 + ($cnt * 55),
             $slotsCar,
             $slotsBike,
             RP_TARIFF_MOTOR_FLAT,
             RP_TARIFF_MOBIL_FLAT,
-            'Slamet Riyadi (ID: JK-04)',
-            '0878-9988-7766',
-            json_encode(['Mitra Terverifikasi', 'Dijaga Jukir', 'Akses Mudah']),
-            'https://images.unsplash.com/photo-1590674899484-d5640e854abe?w=600&auto=format&fit=crop&q=80',
+            $jukirLabel,
+            $jukirPhone,
+            json_encode($facilities, JSON_UNESCAPED_UNICODE),
+            'https://images.unsplash.com/photo-1590674899484-d5640e854abe?w=800&auto=format&fit=crop&q=80',
             $pos[0],
             $pos[1],
             $lat,
             $lng,
         ]);
 
+        $newSpotId = (int)$pdo->lastInsertId();
+        if ($realAttId) {
+            $pdo->prepare('UPDATE users SET active_spot_id = COALESCE(active_spot_id, ?) WHERE id = ?')
+                ->execute([$newSpotId, $realAttId]);
+        }
+
         jsonResponse([
             'ok'      => true,
-            'spot_id' => (int)$pdo->lastInsertId(),
-            'message' => 'Lahan "' . $name . '" tersimpan di db_parkir & langsung tampil di peta Pengemudi!',
+            'spot_id' => $newSpotId,
+            'message' => 'Lahan "' . $name . '" berhasil didaftarkan dan langsung tampil pada peta Pengemudi!',
         ], 201);
     }
 
@@ -146,6 +221,85 @@ try {
         ]);
     }
 
+    if ($action === 'update') {
+        $user = requireAuthUser($pdo);
+        if ($user['role'] !== 'LANDOWNER') {
+            jsonResponse(['ok' => false, 'message' => 'Hanya Pemilik Lahan yang dapat memperbarui data garasi.'], 403);
+        }
+        $data = getJsonBody();
+        $spotId      = (int)($data['spot_id'] ?? 0);
+        $name        = trim((string)($data['name'] ?? ''));
+        $address     = trim((string)($data['address'] ?? ''));
+        $accessNote  = trim((string)($data['access_note'] ?? ''));
+        $slotsCar    = max(0, (int)($data['slots_car'] ?? 0));
+        $slotsBike   = max(0, (int)($data['slots_bike'] ?? 0));
+        $attendantId = (int)($data['attendant_id'] ?? 0);
+
+        if ($spotId <= 0 || $name === '' || $address === '' || ($slotsCar + $slotsBike) <= 0) {
+            jsonResponse(['ok' => false, 'message' => 'Nama lahan, alamat, dan minimal 1 slot mobil/motor wajib diisi.'], 422);
+        }
+
+        $chk = $pdo->prepare('SELECT * FROM parking_spots WHERE id = ? AND landowner_id = ? LIMIT 1');
+        $chk->execute([$spotId, $user['id']]);
+        $cur = $chk->fetch();
+        if (!$cur) {
+            jsonResponse(['ok' => false, 'message' => 'Lahan tidak ditemukan atau bukan milik akun Anda.'], 404);
+        }
+        if ($slotsCar < (int)$cur['occupied_car'] || $slotsBike < (int)$cur['occupied_bike']) {
+            jsonResponse([
+                'ok'      => false,
+                'message' => 'Kuota tidak boleh lebih kecil dari kendaraan yang sedang terparkir (' . $cur['occupied_car'] . ' mobil, ' . $cur['occupied_bike'] . ' motor).',
+            ], 422);
+        }
+
+        $realAttId  = $cur['attendant_id'] ? (int)$cur['attendant_id'] : null;
+        $jukirLabel = $cur['jukir_label'];
+        $jukirPhone = $cur['jukir_phone'];
+
+        if ($attendantId > 0) {
+            $aStmt = $pdo->prepare("SELECT id, name, phone, attendant_code, active_spot_id FROM users WHERE id = ? AND role = 'ATTENDANT' LIMIT 1");
+            $aStmt->execute([$attendantId]);
+            $att = $aStmt->fetch();
+            if (!$att) {
+                jsonResponse(['ok' => false, 'message' => 'Petugas Juru Parkir yang dipilih tidak valid.'], 422);
+            }
+            $realAttId  = (int)$att['id'];
+            $jukirLabel = $att['name'] . ' (ID: ' . ($att['attendant_code'] ?: ('JK-0' . $att['id'])) . ')';
+            $jukirPhone = $att['phone'];
+
+            // Jika jukir baru ini belum punya pos aktif sama sekali, aktifkan otomatis ke garasi ini
+            if (empty($att['active_spot_id'])) {
+                $pdo->prepare('UPDATE users SET active_spot_id = ? WHERE id = ?')->execute([$spotId, $realAttId]);
+            }
+        }
+
+        $shortName = implode(' ', array_slice(preg_split('/\s+/', $name), 0, 2));
+        $category  = $slotsCar > 0 ? 'Mobil' : 'Motor';
+
+        $upd = $pdo->prepare(
+            'UPDATE parking_spots
+             SET name = ?, short_name = ?, category = ?, address = ?, access_note = ?,
+                 slots_car = ?, slots_bike = ?, attendant_id = ?, jukir_label = ?, jukir_phone = ?
+             WHERE id = ? AND landowner_id = ?'
+        );
+        $upd->execute([
+            $name,
+            $shortName,
+            $category,
+            $address,
+            $accessNote !== '' ? $accessNote : $address,
+            $slotsCar,
+            $slotsBike,
+            $realAttId,
+            $jukirLabel,
+            $jukirPhone,
+            $spotId,
+            $user['id'],
+        ]);
+
+        jsonResponse(['ok' => true, 'message' => 'Data garasi "' . $name . '" & penugasan Juru Parkir berhasil diperbarui!']);
+    }
+
     if ($action === 'update_quota') {
         $user = requireAuthUser($pdo);
         if ($user['role'] !== 'LANDOWNER') {
@@ -157,6 +311,18 @@ try {
         $slotsBike = max(0, (int)($data['slots_bike'] ?? 0));
         if ($spotId <= 0 || ($slotsCar + $slotsBike) <= 0) {
             jsonResponse(['ok' => false, 'message' => 'Minimal harus ada 1 slot mobil atau motor.'], 422);
+        }
+        $chk = $pdo->prepare('SELECT occupied_car, occupied_bike FROM parking_spots WHERE id = ? AND landowner_id = ?');
+        $chk->execute([$spotId, $user['id']]);
+        $cur = $chk->fetch();
+        if (!$cur) {
+            jsonResponse(['ok' => false, 'message' => 'Lahan tidak ditemukan atau bukan milik akun Anda.'], 404);
+        }
+        if ($slotsCar < (int)$cur['occupied_car'] || $slotsBike < (int)$cur['occupied_bike']) {
+            jsonResponse([
+                'ok'      => false,
+                'message' => 'Kuota tidak boleh lebih kecil dari kendaraan yang sedang terparkir (' . $cur['occupied_car'] . ' mobil, ' . $cur['occupied_bike'] . ' motor).',
+            ], 422);
         }
         $upd = $pdo->prepare('UPDATE parking_spots SET slots_car = ?, slots_bike = ?, category = ? WHERE id = ? AND landowner_id = ?');
         $upd->execute([$slotsCar, $slotsBike, $slotsCar > 0 ? 'Mobil' : 'Motor', $spotId, $user['id']]);

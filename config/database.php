@@ -83,6 +83,8 @@ function jsonResponse(array $payload, int $status = 200): never
 {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
     echo json_encode($payload, JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -102,7 +104,12 @@ function requireAuthUser(PDO $pdo): array
     if (empty($_SESSION['user_id'])) {
         jsonResponse(['ok' => false, 'message' => 'Sesi login tidak ditemukan. Silakan masuk terlebih dahulu.'], 401);
     }
-    $stmt = $pdo->prepare('SELECT id, role, name, phone, email, avatar_text, default_plate, bank_info, wallet_balance, created_at FROM users WHERE id = ?');
+    $stmt = $pdo->prepare(
+        'SELECT id, role, name, phone, email, avatar_text, subtitle, nik_ktp, address,
+                default_vehicle_type, default_plate, vehicle_model, attendant_code, shift_schedule,
+                active_spot_id, bank_info, wallet_balance, is_verified, created_at
+         FROM users WHERE id = ?'
+    );
     $stmt->execute([$_SESSION['user_id']]);
     $user = $stmt->fetch();
     if (!$user) {
@@ -111,7 +118,16 @@ function requireAuthUser(PDO $pdo): array
     }
     $user['id'] = (int)$user['id'];
     $user['wallet_balance'] = (int)$user['wallet_balance'];
+    $user['active_spot_id'] = $user['active_spot_id'] !== null ? (int)$user['active_spot_id'] : null;
+    $user['is_verified'] = (bool)$user['is_verified'];
     return $user;
+}
+
+function getDefaultUserIdByRole(PDO $pdo, string $role): int
+{
+    $stmt = $pdo->prepare('SELECT id FROM users WHERE role = ? ORDER BY id ASC LIMIT 1');
+    $stmt->execute([$role]);
+    return (int)($stmt->fetchColumn() ?: 1);
 }
 
 /**

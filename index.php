@@ -22,11 +22,12 @@ try {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0F2A4A" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <title>RuangParkir — Marketplace Parkir Komunitas Warga</title>
+  <title>RuangParkir — Marketplace Parkir Komunitas Warga Malang</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./assets/logo-ruangparkir.png" />
   <link rel="apple-touch-icon" href="./assets/logo-ruangparkir.png" />
@@ -42,10 +43,11 @@ try {
     window.__MIDTRANS_IS_PROD__ = <?= MIDTRANS_IS_PRODUCTION ? 'true' : 'false' ?>;
   </script>
   <style>
-    body {
+    html, body {
       background-color: #f8fafc;
       margin: 0;
       padding: 0;
+      overflow-x: hidden;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       -webkit-tap-highlight-color: transparent;
     }
@@ -228,7 +230,7 @@ try {
             <div class="flex-1 min-h-screen flex flex-col items-center justify-center p-8 text-center">
               <img src="./assets/logo-ruangparkir.png" alt="RuangParkir" class="w-16 h-16 object-contain mb-3 animate-pulse" />
               <div class="text-sm font-bold text-slate-800">Memuat RuangParkir...</div>
-              <div class="text-xs text-slate-400 mt-1">Menghubungkan ke server PHP &amp; MySQL (db_parkir)</div>
+              <div class="text-xs text-slate-400 mt-1">Menghubungkan ke server layanan parkir komunitas</div>
             </div>
           </div>
 

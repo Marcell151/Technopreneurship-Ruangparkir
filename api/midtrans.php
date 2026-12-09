@@ -143,7 +143,11 @@ function fulfillPaidOrder(PDO $pdo, array $order, string $paymentType): array
     }
 
     $bookingCode = 'RP-' . random_int(10000, 99999);
-    $vehLabel = $vehicleType === 'MOBIL' ? 'Mobil Tamu' : 'Motor Tamu';
+    $uVehStmt = $pdo->prepare('SELECT vehicle_model FROM users WHERE id = ?');
+    $uVehStmt->execute([$userId]);
+    $uVehModel = trim((string)($uVehStmt->fetchColumn() ?: ''));
+    $vehLabel = $uVehModel !== '' ? $uVehModel : ($vehicleType === 'MOBIL' ? 'Mobil Pribadi' : 'Sepeda Motor');
+    $assignedAttendantId = $spot['attendant_id'] ?: getDefaultUserIdByRole($pdo, 'ATTENDANT');
     $ins = $pdo->prepare(
         'INSERT INTO bookings
          (booking_code, driver_id, spot_id, attendant_id, vehicle_type, vehicle_label, plate_number, slot_label,
@@ -152,7 +156,7 @@ function fulfillPaidOrder(PDO $pdo, array $order, string $paymentType): array
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "QRIS", ?, 0, NULL, ?, ?, ?, "WAITING_CHECKIN")'
     );
     $ins->execute([
-        $bookingCode, $userId, $spotId, $spot['attendant_id'] ?: 3,
+        $bookingCode, $userId, $spotId, $assignedAttendantId,
         $vehicleType, $vehLabel, $plateNumber, $slotLabel,
         $plannedDuration, $promoCode ?: null, $baseTariff, $platformFee, $amount,
     ]);
@@ -227,6 +231,20 @@ try {
             }
             if ($plateNumber === '') {
                 jsonResponse(['ok' => false, 'message' => 'Nomor plat kendaraan wajib diisi.'], 422);
+            }
+
+            // Cegah double-booking untuk pelat kendaraan yang sama saat masih ada tiket aktif/menunggu
+            $normPlate = preg_replace('/\s+/', '', strtoupper($plateNumber));
+            $dupStmt = $pdo->prepare(
+                "SELECT b.booking_code, p.short_name FROM bookings b JOIN parking_spots p ON p.id = b.spot_id
+                 WHERE REPLACE(UPPER(b.plate_number), ' ', '') = ? AND b.status IN ('WAITING_CHECKIN', 'ACTIVE') LIMIT 1"
+            );
+            $dupStmt->execute([$normPlate]);
+            if ($dup = $dupStmt->fetch()) {
+                jsonResponse([
+                    'ok'      => false,
+                    'message' => 'Kendaraan berpelat ' . $plateNumber . ' masih memiliki tiket aktif di ' . $dup['short_name'] . ' (#' . $dup['booking_code'] . ').',
+                ], 409);
             }
 
             $spStmt = $pdo->prepare('SELECT * FROM parking_spots WHERE id = ?');

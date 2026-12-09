@@ -27,19 +27,38 @@ const state = {
   viewMode: (typeof localStorage !== 'undefined' && localStorage.getItem('rp_view_mode') === 'MOBILE') ? 'MOBILE' : 'WEB',
   scaleMode: 'FIT',
 
-  // Login Form
+  // Login & Directory State
   loginIdentifier: '',
   loginPassword: '',
   showPassword: false,
+  quickAccounts: [],
+  showAllAccounts: false,
+  quickAccountTab: 'DRIVER',
+
+  // Registration & Forgot Password State
+  regRole: 'DRIVER',
+  regVehicleType: 'MOTOR',
+  regDraft: { name: '', phone: '', email: '', plate: '', vehModel: '', address: '', nik: '', shift: 'Shift Penuh (07:00–21:00)', bank: '' },
+  forgotModal: false,
+  forgotStep: 1,
+  forgotIdentifier: '',
+  forgotMeta: null,
+  changePasswordModal: false,
+  isBusy: false,
 
   // Live Data from MySQL db_parkir
   spots: [],
+  attendantsList: [],
+  activeSpot: null,
+  assignedSpots: [],
+  allPartnerSpots: [],
   bookmarkedSpots: [],
   myGarages: [],
   waitingQueue: [],
   parkedVehicles: [],
   historyList: [],
   walletLogs: [],
+  withdrawals: [],
 
   // Filter & Selection
   searchQuery: '',
@@ -89,15 +108,23 @@ const state = {
   overstayModal: false,
   overstayTargetBooking: null,
   overstayScenario: 'scenario_realtime', // default: real server timestamp!
+  overstayInsufficientInfo: null,
+  switchSpotModal: false,
   addGarageModal: false,
   editQuotaGarage: null,
   scannerModal: false,
   scannerMode: 'IN',
   scannerTargetBooking: null,
+  scannerLockedTarget: null,
+  scannerError: null,
   manualCodeInput: '',
+  cameraActive: false,
+  cameraFacing: 'environment',
+  cameraError: null,
   ratingModal: false,
   ratingScore: 5,
   ratingTargetCode: null,
+  reviewComment: '',
   selectedFeedbackTags: ['Jukir Ramah', 'Aman & Terjaga'],
   faqModal: false,
   ruangPassModal: false,
@@ -166,18 +193,25 @@ function autoScaleDevice() {
 }
 
 // ==========================================
-// API CLIENT HELPER (PHP 8 + MYSQL db_parkir)
+// API CLIENT HELPER (PHP 8 + MYSQL db_parkir — NO CACHE)
 // ==========================================
 async function apiRequest(url, options = {}) {
   const cfg = {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache',
+      ...(options.headers || {})
+    },
     ...options
   };
   if (cfg.body && typeof cfg.body !== 'string') {
     cfg.body = JSON.stringify(cfg.body);
   }
-  const res = await fetch(url, cfg);
+  const sep = url.includes('?') ? '&' : '?';
+  const reqUrl = (cfg.method || 'GET').toUpperCase() === 'GET' ? `${url}${sep}_ts=${Date.now()}` : url;
+  const res = await fetch(reqUrl, cfg);
   const data = await res.json().catch(() => ({ ok: false, message: 'Respons server tidak valid.' }));
   if (!res.ok || data.ok === false) {
     const err = new Error(data.message || 'Permintaan gagal.');
@@ -186,6 +220,112 @@ async function apiRequest(url, options = {}) {
     throw err;
   }
   return data;
+}
+
+// ==========================================
+// REAL-TIME CROSS-TAB & SERVER SYNC ENGINE
+// ==========================================
+const syncChannel = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('ruangparkir_live_sync') : null;
+let syncInFlight = false;
+let lastSyncFingerprint = '';
+
+function buildLiveSyncFingerprint() {
+  return JSON.stringify({
+    auth: state.authenticated,
+    uid: state.currentUser?.id || null,
+    role: state.userRole,
+    bal: state.walletBalance,
+    rpRem: state.ruangPass?.remainingQuota ?? 0,
+    rpAct: !!state.ruangPass?.active,
+    abId: state.activeBooking?.id || null,
+    abSt: state.activeBooking?.status || null,
+    abCost: state.activeBooking?.cost ?? 0,
+    abDur: state.activeBooking?.duration || '',
+    abRated: !!state.activeBooking?.isRated,
+    asId: state.activeSpot?.id || null,
+    hLen: state.historyList.length,
+    hSig: state.historyList.slice(0, 6).map(h => `${h.id}:${h.status}:${h.cost}:${h.isRated ? 1 : 0}`).join('|'),
+    wqSig: state.waitingQueue.map(w => `${w.id}:${w.status}`).join('|'),
+    pvSig: state.parkedVehicles.map(v => `${v.id}:${v.status}`).join('|'),
+    spSig: state.spots.map(s => `${s.id}:${s.isOpen ? 1 : 0}:${s.occupiedCar}:${s.occupiedBike}:${s.reviews}`).join('|'),
+    wlLen: state.walletLogs.length,
+    wdLen: state.withdrawals.length,
+    ownRev: state.todayRevenue,
+    attCnt: state.totalVehiclesManagedToday
+  });
+}
+
+function notifyCrossTabMutation(reason = 'update') {
+  const payload = { reason, ts: Date.now() };
+  try { if (syncChannel) syncChannel.postMessage(payload); } catch (_) { }
+  try { localStorage.setItem('rp_last_mutation', JSON.stringify(payload)); } catch (_) { }
+}
+
+function isUserTypingInInput() {
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function hasAnyOpenModal() {
+  return !!(state.registerModal || state.forgotModal || state.changePasswordModal || state.editProfileModal ||
+    state.topUpModal || state.withdrawModal || state.overstayModal || state.switchSpotModal || state.addGarageModal ||
+    state.editQuotaGarage || state.scannerModal || state.ratingModal || state.faqModal ||
+    state.ruangPassModal || state.contactJukirModal || state.pendingMidtransOrder);
+}
+
+async function runLiveBackgroundSync(forceRender = false) {
+  if (!state.authenticated || syncInFlight || state.isBusy) return;
+  if (!forceRender && (hasAnyOpenModal() || isUserTypingInInput())) return;
+
+  syncInFlight = true;
+  const prevRole = state.userRole;
+  const prevBookingId = state.activeBooking?.id || null;
+  const prevBookingCode = state.activeBooking?.code || null;
+  const prevBookingStatus = state.activeBooking?.status || null;
+  const prevFp = lastSyncFingerprint || buildLiveSyncFingerprint();
+
+  try {
+    await refreshAllData();
+    const nextFp = buildLiveSyncFingerprint();
+    lastSyncFingerprint = nextFp;
+
+    // Jika sesi di browser berganti peran/logout dari tab lain, arahkan ke layar sesuai
+    if (!state.authenticated) {
+      setScreen('LOGIN');
+      return;
+    }
+    if (prevRole && state.userRole !== prevRole) {
+      if (state.userRole === 'DRIVER') setScreen('HOME');
+      else if (state.userRole === 'LANDOWNER') setScreen('LANDOWNER');
+      else setScreen('ATTENDANT');
+      return;
+    }
+
+    if (nextFp !== prevFp || forceRender) {
+      // Beri notifikasi langsung pada Pengemudi bila status E-Tiketnya baru berubah oleh Jukir
+      let statusToast = null;
+      if (state.userRole === 'DRIVER' && prevBookingId) {
+        const updatedSame = (state.activeBooking && state.activeBooking.id === prevBookingId)
+          ? state.activeBooking
+          : state.historyList.find(h => h.id === prevBookingId);
+        if (updatedSame && updatedSame.status !== prevBookingStatus) {
+          if (updatedSame.status === 'ACTIVE') {
+            statusToast = `E-Tiket #${prevBookingCode} telah di-Scan Masuk oleh Juru Parkir! Argometer berjalan.`;
+          } else if (updatedSame.status === 'FINISHED') {
+            statusToast = `E-Tiket #${prevBookingCode} selesai Check-Out (${updatedSame.duration})! Parkir lunas.`;
+          }
+        }
+      }
+      render();
+      if (statusToast) showToast(statusToast);
+    }
+  } catch (_) {
+    // Abaikan error jaringan sesaat saat background sync
+  } finally {
+    syncInFlight = false;
+  }
 }
 
 // Live Argometer Tick (1 second)
@@ -206,19 +346,24 @@ setInterval(() => {
   }
 }, 1000);
 
-// Live Real-Time Sync Polling (every 8s when logged in & no modal blocking)
-setInterval(async () => {
-  const anyModal = state.registerModal || state.editProfileModal || state.topUpModal || state.withdrawModal ||
-    state.overstayModal || state.addGarageModal || state.editQuotaGarage || state.scannerModal ||
-    state.ratingModal || state.faqModal || state.ruangPassModal || state.contactJukirModal;
-  if (!state.authenticated || anyModal) return;
-  if (['TICKET', 'LANDOWNER', 'ATTENDANT', 'ATTENDANT_LOGS'].includes(state.currentScreen)) {
-    try {
-      await refreshAllData();
-      render();
-    } catch (_) { }
+// Auto-Sync Real-Time setiap 2.5 detik di SEMUA layar terautentikasi (hanya render ulang bila ada perubahan data!)
+setInterval(() => {
+  if (document.visibilityState === 'visible') {
+    runLiveBackgroundSync(false);
   }
-}, 8000);
+}, 2500);
+
+// Sinkronisasi instan saat pengguna kembali ke tab/jendela aplikasi atau saat tab lain menyelesaikan transaksi
+window.addEventListener('focus', () => runLiveBackgroundSync(false));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') runLiveBackgroundSync(false);
+});
+if (syncChannel) {
+  syncChannel.onmessage = () => runLiveBackgroundSync(false);
+}
+window.addEventListener('storage', (ev) => {
+  if (ev.key === 'rp_last_mutation') runLiveBackgroundSync(false);
+});
 
 // ==========================================
 // DATA HYDRATION FROM MYSQL (db_parkir)
@@ -231,6 +376,24 @@ async function loadSpots() {
   }
 }
 
+async function loadQuickAccounts() {
+  try {
+    const res = await apiRequest('./api/auth.php?action=quick_accounts');
+    state.quickAccounts = res.accounts || [];
+  } catch (_) {
+    state.quickAccounts = [];
+  }
+}
+
+async function loadAttendantsList() {
+  try {
+    const res = await apiRequest('./api/spots.php?action=attendants');
+    state.attendantsList = res.attendants || [];
+  } catch (_) {
+    state.attendantsList = [];
+  }
+}
+
 async function refreshAllData() {
   await loadSpots();
   const me = await apiRequest('./api/auth.php?action=me');
@@ -240,6 +403,8 @@ async function refreshAllData() {
     const reqs = [apiRequest('./api/attendant.php?action=overview')];
     if (state.userRole === 'DRIVER') {
       reqs.unshift(apiRequest('./api/bookings.php?action=list'));
+    } else if (state.userRole === 'LANDOWNER') {
+      reqs.push(apiRequest('./api/spots.php?action=attendants'));
     }
     const results = await Promise.all(reqs);
     if (state.userRole === 'DRIVER') {
@@ -249,18 +414,28 @@ async function refreshAllData() {
       state.historyList = bRes.history || [];
       state.parkingSecondsElapsed = state.activeBooking ? (state.activeBooking.elapsedSec || 0) : 0;
       state.walletLogs = aRes.walletLogs || [];
+      state.withdrawals = aRes.withdrawals || [];
     } else {
       const aRes = results[0];
+      state.activeSpot = aRes.activeSpot || null;
       state.waitingQueue = aRes.waitingQueue || [];
       state.parkedVehicles = aRes.parkedVehicles || [];
       state.myGarages = aRes.myGarages || [];
+      state.assignedSpots = aRes.assignedSpots || [];
+      state.allPartnerSpots = aRes.allPartnerSpots || [];
       state.landownerBalance = aRes.landownerBalance ?? state.walletBalance;
       state.todayRevenue = aRes.todayLandownerRevenue ?? 0;
       state.attendantEarningsToday = aRes.attendantEarnings ?? state.walletBalance;
       state.totalVehiclesManagedToday = aRes.vehiclesManagedToday ?? 0;
       state.platformRevenueToday = aRes.platformRevenueToday ?? 0;
       state.walletLogs = aRes.walletLogs || [];
+      state.withdrawals = aRes.withdrawals || [];
+      if (state.userRole === 'LANDOWNER' && results[1]) {
+        state.attendantsList = results[1].attendants || [];
+      }
     }
+  } else {
+    await loadQuickAccounts();
   }
 }
 
@@ -270,13 +445,18 @@ function applyAuthPayload(payload) {
   state.currentUser = payload.user;
   state.userRole = payload.user.role;
   state.walletBalance = payload.user.wallet_balance;
+  if (payload.user.default_vehicle_type) {
+    state.vehicleType = payload.user.default_vehicle_type;
+  }
   if (payload.user.default_plate) {
     state.plateNumber = payload.user.default_plate;
   }
   if (payload.ruangPass) {
     state.ruangPass = payload.ruangPass;
-    if (payload.ruangPass.active && payload.ruangPass.remainingQuota > 0) {
+    if (payload.ruangPass.active && payload.ruangPass.remainingQuota > 0 && state.vehicleType === 'MOTOR') {
       state.useRuangPassCheckout = true;
+    } else if (!payload.ruangPass.active || payload.ruangPass.remainingQuota <= 0) {
+      state.useRuangPassCheckout = false;
     }
   }
   if (Array.isArray(payload.bookmarks)) state.bookmarkedSpots = payload.bookmarks;
@@ -286,6 +466,7 @@ async function initApp() {
   applyViewModeClass();
   try {
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
     if (state.authenticated) {
       if (state.userRole === 'DRIVER') state.currentScreen = 'HOME';
       else if (state.userRole === 'LANDOWNER') state.currentScreen = 'LANDOWNER';
@@ -302,7 +483,7 @@ async function initApp() {
 }
 
 // ==========================================
-// FORMATTERS & BUSINESS HELPERS (TABEL 10.1)
+// FORMATTERS & BUSINESS HELPERS
 // ==========================================
 function escHtml(val) {
   return String(val ?? '')
@@ -420,7 +601,11 @@ const Icons = {
   phone: '<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z"/></svg>',
   logOut: '<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>',
   edit: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path stroke-linecap="round" stroke-linejoin="round" d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
-  refresh: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>'
+  refresh: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>',
+  download: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"/></svg>',
+  upload: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M17 8l-5-5-5 5M12 3v12"/></svg>',
+  key: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.75 1.37L3 12.62V16h3v-2h2v-2h2l1.63-1.63A4 4 0 0115 7z"/></svg>',
+  switchCam: '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h5M20 20v-5h-5M5.64 18.36A9 9 0 0020 12M18.36 5.64A9 9 0 004 12"/></svg>'
 };
 
 // ==========================================
@@ -546,9 +731,10 @@ function renderBottomNav(activeTab) {
     `;
   }
   return `
-    <nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe pt-2 px-6 flex justify-around items-center text-slate-400 z-40 shadow-[0_-4px_16px_rgba(0,0,0,0.03)]">
+    <nav class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe pt-2 px-3 flex justify-around items-center text-slate-400 z-40 shadow-[0_-4px_16px_rgba(0,0,0,0.03)]">
       <button onclick="setScreen('ATTENDANT')" class="flex flex-col items-center py-1 gap-1 transition-colors cursor-pointer ${activeTab === 'ATTENDANT' ? 'text-emerald-600 font-bold' : 'hover:text-slate-700'}">${Icons.scan}<span class="text-[10px]">Pos Scanner</span></button>
       <button onclick="setScreen('ATTENDANT_LOGS')" class="flex flex-col items-center py-1 gap-1 transition-colors cursor-pointer ${activeTab === 'ATTENDANT_LOGS' ? 'text-emerald-600 font-bold' : 'hover:text-slate-700'}">${Icons.list}<span class="text-[10px]">Log Lapangan</span></button>
+      <button onclick="state.withdrawModal = true; render();" class="flex flex-col items-center py-1 gap-1 transition-colors cursor-pointer hover:text-slate-700">${Icons.wallet}<span class="text-[10px]">Tarik Upah</span></button>
       <button onclick="setScreen('PROFILE')" class="flex flex-col items-center py-1 gap-1 transition-colors cursor-pointer ${activeTab === 'PROFILE' ? 'text-emerald-600 font-bold' : 'hover:text-slate-700'}">${Icons.user}<span class="text-[10px]">Profil Pos</span></button>
     </nav>
   `;
@@ -596,19 +782,37 @@ async function quickLoginAs(identifier, password) {
 
 async function handleRegisterSubmit(e) {
   if (e) e.preventDefault();
+  const role = state.regRole || 'DRIVER';
   const name = (document.getElementById('reg-name')?.value || '').trim();
   const phone = (document.getElementById('reg-phone')?.value || '').trim();
   const email = (document.getElementById('reg-email')?.value || '').trim();
-  const pin = (document.getElementById('reg-pin')?.value || '').trim();
-  const detail = (document.getElementById('reg-detail')?.value || '').trim();
-  const roleInputs = document.getElementsByName('reg-role');
-  let role = 'DRIVER';
-  for (const r of roleInputs) { if (r.checked) role = r.value; }
+  const pin = document.getElementById('reg-pin')?.value || '';
+  const pin_confirm = document.getElementById('reg-pin-confirm')?.value || '';
+  const address = (document.getElementById('reg-address')?.value || '').trim();
+  const nik_ktp = (document.getElementById('reg-nik')?.value || '').trim();
+  const bank_info = (document.getElementById('reg-bank')?.value || '').trim();
+  const default_vehicle_type = state.regVehicleType || 'MOTOR';
+  const default_plate = (document.getElementById('reg-plate')?.value || '').trim().toUpperCase();
+  const vehicle_model = (document.getElementById('reg-veh-model')?.value || '').trim();
+  const shift_schedule = (document.getElementById('reg-shift')?.value || 'Shift Penuh (07:00–21:00)').trim();
+  const agreed = document.getElementById('reg-agree')?.checked;
+
+  if (!agreed) {
+    showToast('Harap setujui Syarat & Ketentuan serta Kebijakan Privasi (UU PDP).', 'error');
+    return;
+  }
+  if (pin !== pin_confirm) {
+    showToast('Konfirmasi kata sandi tidak cocok.', 'error');
+    return;
+  }
 
   try {
     const res = await apiRequest('./api/auth.php?action=register', {
       method: 'POST',
-      body: { name, phone, email, pin, role, detail }
+      body: {
+        role, name, phone, email, pin, pin_confirm, address, nik_ktp,
+        bank_info, default_vehicle_type, default_plate, vehicle_model, shift_schedule
+      }
     });
     state.registerModal = false;
     applyAuthPayload(res);
@@ -617,6 +821,67 @@ async function handleRegisterSubmit(e) {
     if (state.userRole === 'DRIVER') setScreen('HOME');
     else if (state.userRole === 'LANDOWNER') setScreen('LANDOWNER');
     else setScreen('ATTENDANT');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function openForgotModal() {
+  state.forgotModal = true;
+  state.forgotStep = 1;
+  state.forgotIdentifier = state.loginIdentifier || '';
+  state.forgotMeta = null;
+  render();
+}
+
+async function handleForgotRequest(e) {
+  if (e) e.preventDefault();
+  const identifier = (document.getElementById('forgot-identifier')?.value || state.forgotIdentifier || '').trim();
+  if (!identifier) {
+    showToast('Masukkan nomor HP atau alamat email terdaftar.', 'error');
+    return;
+  }
+  try {
+    const res = await apiRequest('./api/auth.php?action=forgot_request', {
+      method: 'POST',
+      body: { identifier }
+    });
+    state.forgotIdentifier = identifier;
+    state.forgotMeta = res;
+    state.forgotStep = 2;
+    render();
+    showToast(res.message);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function handleForgotReset(e) {
+  if (e) e.preventDefault();
+  const reset_code = (document.getElementById('forgot-otp')?.value || '').trim();
+  const new_password = document.getElementById('forgot-new-pass')?.value || '';
+  const confirm_password = document.getElementById('forgot-confirm-pass')?.value || '';
+  if (new_password !== confirm_password) {
+    showToast('Konfirmasi kata sandi baru tidak cocok.', 'error');
+    return;
+  }
+  try {
+    const res = await apiRequest('./api/auth.php?action=forgot_reset', {
+      method: 'POST',
+      body: {
+        identifier: state.forgotIdentifier,
+        reset_code,
+        new_password,
+        confirm_password
+      }
+    });
+    state.forgotModal = false;
+    state.forgotStep = 1;
+    state.forgotMeta = null;
+    state.loginIdentifier = state.forgotIdentifier;
+    state.loginPassword = '';
+    render();
+    showToast(res.message);
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -633,7 +898,12 @@ async function handleLogout() {
     state.waitingQueue = [];
     state.parkedVehicles = [];
     state.myGarages = [];
+    state.activeSpot = null;
+    state.assignedSpots = [];
+    state.allPartnerSpots = [];
+    state.withdrawals = [];
     state.pendingMidtransOrder = null;
+    await loadQuickAccounts();
     setScreen('LOGIN');
     showToast('Anda telah keluar dari sistem.');
   } catch (err) {
@@ -642,7 +912,7 @@ async function handleLogout() {
 }
 
 async function handleResetDatabase() {
-  if (!confirm('Reset seluruh database db_parkir ke kondisi awal? Semua data uji coba (booking, saldo, akun baru, garasi tambahan) akan dikembalikan ke data awal.')) {
+  if (!confirm('Reset seluruh data ke kondisi awal bersih? Semua data transaksi baru, akun baru, dan perubahan saldo akan dikembalikan ke data awal.')) {
     return;
   }
   try {
@@ -655,13 +925,17 @@ async function handleResetDatabase() {
     state.waitingQueue = [];
     state.parkedVehicles = [];
     state.myGarages = [];
+    state.activeSpot = null;
+    state.assignedSpots = [];
+    state.allPartnerSpots = [];
     state.walletLogs = [];
+    state.withdrawals = [];
     state.ruangPass = { active: false, remainingQuota: 0, totalQuota: 20, validUntil: '30 Hari' };
     state.useRuangPassCheckout = false;
     state.promoCode = '';
     state.discountAmount = 0;
     state.pendingMidtransOrder = null;
-    await loadSpots();
+    await Promise.all([loadSpots(), loadQuickAccounts()]);
     setScreen('LOGIN');
     showToast(res.message);
   } catch (err) {
@@ -671,23 +945,31 @@ async function handleResetDatabase() {
 
 function renderLogin() {
   const mob = isMobileView();
+  const primaryDriver = state.quickAccounts.find(a => a.role === 'DRIVER') || { phone: '081298765432', name: 'Rizky Pratama' };
+  const primaryOwner = state.quickAccounts.find(a => a.role === 'LANDOWNER') || { phone: '081122334455', name: 'Budi Santoso' };
+  const primaryAttendant = state.quickAccounts.find(a => a.role === 'ATTENDANT') || { phone: '087899887766', name: 'Slamet Riyadi' };
+  const tabAccounts = state.quickAccounts.filter(a => a.role === state.quickAccountTab);
+
   return `
     <div class="min-h-screen flex flex-col bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7' : ''}" id="screen-login">
       ${renderDesktopNavbar('LOGIN')}
 
-      <div class="flex-1 flex items-center justify-center ${mob ? 'p-5 bg-white' : 'px-6 py-10'}">
-        <div class="${mob ? 'w-full space-y-6' : 'w-full max-w-4xl bg-white rounded-3xl shadow-xl border border-slate-200/80 overflow-hidden grid md:grid-cols-12'}">
+      <div class="flex-1 flex items-center justify-center ${mob ? 'p-4 sm:p-5 bg-white' : 'px-6 py-10'}">
+        <div class="${mob ? 'w-full space-y-5' : 'w-full max-w-4xl bg-white rounded-3xl shadow-xl border border-slate-200/80 overflow-hidden grid md:grid-cols-12'}">
 
           <!-- Left Branding Panel -->
-          <div class="${mob ? 'flex items-center gap-3.5' : 'md:col-span-5 bg-slate-900 text-white p-8 flex flex-col justify-between'}">
+          <div class="${mob ? 'flex items-center justify-between gap-3' : 'md:col-span-5 bg-slate-900 text-white p-8 flex flex-col justify-between'}">
             ${mob ? `
-              <div class="w-14 h-14 p-2 bg-slate-50 border border-slate-100 rounded-2xl flex items-center justify-center shrink-0">
-                <img src="${LOGO_SRC}" alt="RuangParkir" class="w-full h-full object-contain">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-12 h-12 p-2 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-center shrink-0">
+                  <img src="${LOGO_SRC}" alt="RuangParkir" class="w-full h-full object-contain">
+                </div>
+                <div class="min-w-0">
+                  <h1 class="text-xl font-black text-slate-900 tracking-tight truncate">RuangParkir</h1>
+                  <p class="text-[11px] font-semibold text-emerald-600 italic truncate">"Berbagi Ruang, Parkir Lebih Tenang."</p>
+                </div>
               </div>
-              <div>
-                <h1 class="text-2xl font-black text-slate-900 tracking-tight">RuangParkir</h1>
-                <p class="text-[11px] font-semibold text-emerald-600 italic">"Berbagi Ruang, Parkir Lebih Tenang."</p>
-              </div>
+              <button type="button" onclick="state.faqModal = true; render();" class="w-9 h-9 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer" title="Panduan & Tarif">${Icons.helpCircle}</button>
             ` : `
               <div>
                 <div class="w-16 h-16 p-2.5 bg-white rounded-2xl flex items-center justify-center shadow-md mb-5">
@@ -697,77 +979,107 @@ function renderLogin() {
                 <h1 class="text-3xl font-black tracking-tight mt-1">RuangParkir</h1>
                 <p class="text-xs text-emerald-300 italic mt-1">"Berbagi Ruang, Parkir Lebih Tenang."</p>
                 <p class="text-xs text-slate-300 leading-relaxed mt-4">
-                  Platform reservasi lahan parkir warga Kota Malang dengan sistem deposit flat 3 jam, juru parkir lokal terverifikasi, paket hemat Membership RuangPass, dan pembagian hasil adil 40:30:30.
+                  Layanan reservasi lahan parkir warga Kota Malang dengan tarif flat 3 jam transparan, juru parkir lokal terverifikasi, paket langganan RuangPass, serta skema bagi hasil adil 40:30:30.
                 </p>
               </div>
               <div class="space-y-2.5 pt-6 border-t border-slate-800 text-xs">
-                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Tarif transparan: Motor Rp 3.000 • Mobil Rp 8.000 (+Booking Fee Rp 1.000)</span></div>
-                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>3 Portal Terpisah: Pengemudi, Pemilik Lahan, Juru Parkir</span></div>
-                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Argometer server &amp; basis data MySQL (db_parkir)</span></div>
+                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Motor Rp 3.000 • Mobil Rp 8.000 (Flat 3 Jam + Booking Fee Rp 1.000)</span></div>
+                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Langganan RuangPass Rp 50.000/bln (20x Parkir Motor)</span></div>
+                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Check-In &amp; Check-Out cashless via Scan QR Kamera Juru Parkir</span></div>
               </div>
             `}
           </div>
 
           <!-- Right Real Login Form -->
-          <div class="${mob ? 'space-y-5' : 'md:col-span-7 p-8 flex flex-col justify-center space-y-5'}">
+          <div class="${mob ? 'space-y-4' : 'md:col-span-7 p-8 flex flex-col justify-center space-y-5'}">
             <div>
               <h2 class="text-xl font-black text-slate-900">Masuk ke Akun Anda</h2>
-              <p class="text-xs text-slate-500 mt-1">Masukkan nomor HP/email dan PIN keamanan terdaftar. Sistem otomatis mengarahkan ke portal peran Anda.</p>
+              <p class="text-xs text-slate-500 mt-1">Masukkan nomor HP atau email terdaftar. Sistem mengarahkan otomatis ke portal peran Anda.</p>
             </div>
 
-            <form onsubmit="handleLoginSubmit(event)" class="space-y-4">
+            <form onsubmit="handleLoginSubmit(event)" class="space-y-3.5">
               <div class="space-y-1.5">
                 <label class="block text-xs font-bold text-slate-700">Nomor Handphone atau Email</label>
                 <div class="relative flex items-center">
                   <span class="absolute left-3.5 text-slate-400 pointer-events-none">${Icons.phone}</span>
-                  <input type="text" id="login-identifier-input" required value="${state.loginIdentifier}" oninput="state.loginIdentifier = this.value" placeholder="Contoh: 081298765432" class="w-full h-12 pl-11 pr-4 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-sm font-medium focus:bg-white focus:border-slate-900 focus:outline-none transition" />
+                  <input type="text" id="login-identifier-input" required value="${escHtml(state.loginIdentifier)}" oninput="state.loginIdentifier = this.value" placeholder="Contoh: 081298765432 atau email@gmail.com" class="w-full h-12 pl-11 pr-4 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-sm font-medium focus:bg-white focus:border-slate-900 focus:outline-none transition" />
                 </div>
               </div>
 
               <div class="space-y-1.5">
-                <label class="block text-xs font-bold text-slate-700">PIN Keamanan / Kata Sandi</label>
+                <div class="flex items-center justify-between">
+                  <label class="block text-xs font-bold text-slate-700">Kata Sandi / PIN Keamanan</label>
+                  <button type="button" onclick="openForgotModal()" class="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer">Lupa Kata Sandi?</button>
+                </div>
                 <div class="relative flex items-center">
                   <span class="absolute left-3.5 text-slate-400 pointer-events-none">${Icons.lock}</span>
-                  <input type="${state.showPassword ? 'text' : 'password'}" id="login-password-input" required value="${state.loginPassword}" oninput="state.loginPassword = this.value" placeholder="Masukkan minimal 6 karakter PIN" class="w-full h-12 pl-11 pr-11 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-sm font-medium tracking-wide focus:bg-white focus:border-slate-900 focus:outline-none transition" />
+                  <input type="${state.showPassword ? 'text' : 'password'}" id="login-password-input" required value="${escHtml(state.loginPassword)}" oninput="state.loginPassword = this.value" placeholder="Masukkan kata sandi (min. 6 karakter)" class="w-full h-12 pl-11 pr-11 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-sm font-medium tracking-wide focus:bg-white focus:border-slate-900 focus:outline-none transition" />
                   <button type="button" onclick="togglePasswordVisibility()" class="absolute right-3.5 text-slate-400 hover:text-slate-600 cursor-pointer">${state.showPassword ? Icons.eyeOff : Icons.eye}</button>
                 </div>
               </div>
 
               <button type="submit" class="h-12 w-full bg-slate-900 hover:bg-black active:scale-[0.99] text-white rounded-xl font-bold text-sm transition flex items-center justify-center gap-2 cursor-pointer shadow-md">
-                <span>Masuk ke Sistem</span>
+                <span>Masuk ke RuangParkir</span>
                 <span>${Icons.arrowRight}</span>
               </button>
             </form>
 
-            <div class="text-center pt-1">
+            <div class="text-center pt-0.5">
               <span class="text-xs text-slate-500">Belum memiliki akun RuangParkir?</span>
-              <button onclick="state.registerModal = true; render();" class="text-xs font-bold text-emerald-600 hover:underline ml-1 cursor-pointer">Daftar Akun Baru</button>
+              <button type="button" onclick="state.regRole='DRIVER'; state.regVehicleType='MOTOR'; state.registerModal = true; render();" class="text-xs font-bold text-emerald-600 hover:underline ml-1 cursor-pointer">Daftar Akun Baru</button>
             </div>
 
-            <!-- Tombol Akses Cepat Login (Tetap Melalui Autentikasi API PHP & Bcrypt Asli) -->
+            <!-- Akses Cepat Akun Terdaftar (100% melalui Autentikasi API PHP & Bcrypt) -->
             <div class="p-3.5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-2.5">
-              <div class="flex items-center justify-between">
-                <span class="text-[11px] font-bold text-slate-700 uppercase tracking-wide">Akses Cepat Login (1-Klik)</span>
-                <span class="text-[10px] text-emerald-700 font-semibold">Auth PHP + MySQL</span>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-bold text-slate-700 uppercase tracking-wide">Akses Cepat Akun Terdaftar</span>
+                <button type="button" onclick="state.showAllAccounts = !state.showAllAccounts; render();" class="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer">
+                  ${state.showAllAccounts ? 'Sembunyikan ▲' : `Lihat Semua (${state.quickAccounts.length || 16}) ▾`}
+                </button>
               </div>
               <div class="grid grid-cols-3 gap-2">
-                <button type="button" onclick="quickLoginAs('081298765432', '123456')" class="p-2.5 bg-white hover:bg-slate-900 hover:text-white border border-slate-200 hover:border-slate-900 rounded-xl text-left transition cursor-pointer group shadow-2xs">
-                  <div class="text-[11px] font-bold text-slate-900 group-hover:text-white flex items-center gap-1"><span>${Icons.car}</span><span>Pengemudi</span></div>
-                  <div class="text-[10px] text-slate-500 group-hover:text-slate-300 mt-0.5 truncate">Budi Santoso</div>
+                <button type="button" onclick="quickLoginAs('${escHtml(primaryDriver.phone)}', '123456')" class="p-2 bg-white hover:bg-slate-900 hover:text-white border border-slate-200 hover:border-slate-900 rounded-xl text-left transition cursor-pointer group shadow-2xs min-w-0">
+                  <div class="text-[10.5px] font-bold text-slate-900 group-hover:text-white flex items-center gap-1"><span class="shrink-0 scale-90">${Icons.car}</span><span class="truncate">Driver</span></div>
+                  <div class="text-[10px] text-slate-500 group-hover:text-slate-300 mt-0.5 truncate">${escHtml(primaryDriver.name)}</div>
                 </button>
-                <button type="button" onclick="quickLoginAs('081122334455', '123456')" class="p-2.5 bg-white hover:bg-slate-900 hover:text-white border border-slate-200 hover:border-slate-900 rounded-xl text-left transition cursor-pointer group shadow-2xs">
-                  <div class="text-[11px] font-bold text-slate-900 group-hover:text-white flex items-center gap-1"><span>${Icons.building}</span><span>Pemilik</span></div>
-                  <div class="text-[10px] text-slate-500 group-hover:text-slate-300 mt-0.5 truncate">Garasi Wijaya</div>
+                <button type="button" onclick="quickLoginAs('${escHtml(primaryOwner.phone)}', '123456')" class="p-2 bg-white hover:bg-slate-900 hover:text-white border border-slate-200 hover:border-slate-900 rounded-xl text-left transition cursor-pointer group shadow-2xs min-w-0">
+                  <div class="text-[10.5px] font-bold text-slate-900 group-hover:text-white flex items-center gap-1"><span class="shrink-0 scale-90">${Icons.building}</span><span class="truncate">Pemilik</span></div>
+                  <div class="text-[10px] text-slate-500 group-hover:text-slate-300 mt-0.5 truncate">${escHtml(primaryOwner.name)}</div>
                 </button>
-                <button type="button" onclick="quickLoginAs('087899887766', '123456')" class="p-2.5 bg-white hover:bg-slate-900 hover:text-white border border-slate-200 hover:border-slate-900 rounded-xl text-left transition cursor-pointer group shadow-2xs">
-                  <div class="text-[11px] font-bold text-slate-900 group-hover:text-white flex items-center gap-1"><span>${Icons.userCheck}</span><span>Jukir</span></div>
-                  <div class="text-[10px] text-slate-500 group-hover:text-slate-300 mt-0.5 truncate">Pak Slamet</div>
+                <button type="button" onclick="quickLoginAs('${escHtml(primaryAttendant.phone)}', '123456')" class="p-2 bg-white hover:bg-slate-900 hover:text-white border border-slate-200 hover:border-slate-900 rounded-xl text-left transition cursor-pointer group shadow-2xs min-w-0">
+                  <div class="text-[10.5px] font-bold text-slate-900 group-hover:text-white flex items-center gap-1"><span class="shrink-0 scale-90">${Icons.userCheck}</span><span class="truncate">Jukir</span></div>
+                  <div class="text-[10px] text-slate-500 group-hover:text-slate-300 mt-0.5 truncate">${escHtml(primaryAttendant.name)}</div>
                 </button>
               </div>
+
+              ${state.showAllAccounts ? `
+                <div class="pt-2 border-t border-slate-200 space-y-2">
+                  <div class="grid grid-cols-3 gap-1 bg-slate-200/70 p-0.5 rounded-xl">
+                    ${[['DRIVER', 'Pengemudi'], ['LANDOWNER', 'Pemilik Lahan'], ['ATTENDANT', 'Juru Parkir']].map(([rk, rl]) => `
+                      <button type="button" onclick="state.quickAccountTab='${rk}'; render();" class="py-1.5 rounded-lg text-[10px] font-bold transition cursor-pointer ${state.quickAccountTab === rk ? 'bg-slate-900 text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'}">${rl} (${state.quickAccounts.filter(a => a.role === rk).length})</button>
+                    `).join('')}
+                  </div>
+                  <div class="max-h-44 overflow-y-auto space-y-1.5 pr-0.5">
+                    ${tabAccounts.map(acc => `
+                      <button type="button" onclick="quickLoginAs('${escHtml(acc.phone)}', '123456')" class="w-full p-2 bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 rounded-xl flex items-center justify-between gap-2 text-left transition cursor-pointer">
+                        <div class="flex items-center gap-2 min-w-0">
+                          <div class="w-7 h-7 rounded-lg bg-slate-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">${escHtml(acc.avatarText)}</div>
+                          <div class="min-w-0">
+                            <div class="text-[11px] font-bold text-slate-900 truncate">${escHtml(acc.name)} ${acc.attendantCode ? `<span class="font-mono text-[9px] text-emerald-700">(${escHtml(acc.attendantCode)})</span>` : ''}</div>
+                            <div class="text-[10px] text-slate-500 truncate">${escHtml(acc.phone)} • ${escHtml(acc.subtitle || '')}</div>
+                          </div>
+                        </div>
+                        <span class="text-[10px] font-bold text-emerald-700 shrink-0">Masuk →</span>
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : ''}
+
               <div class="flex items-center justify-between gap-2 pt-0.5">
-                <p class="text-[10px] text-slate-400">PIN default: <code class="font-mono text-slate-600 font-bold">123456</code></p>
+                <p class="text-[10px] text-slate-400">Sandi awal akun terdaftar: <code class="font-mono text-slate-600 font-bold">123456</code></p>
                 <button type="button" onclick="handleResetDatabase()" class="text-[10px] font-bold text-amber-700 hover:text-amber-900 inline-flex items-center gap-1 cursor-pointer">
-                  <span>↻</span><span>Reset Database</span>
+                  <span>↻</span><span>Reset Data Awal</span>
                 </button>
               </div>
             </div>
@@ -776,73 +1088,232 @@ function renderLogin() {
       </div>
 
       ${renderRegisterModal()}
+      ${renderForgotPasswordModal()}
       ${renderFaqModal()}
     </div>
   `;
 }
 
-function renderRegisterModal() {
-  if (!state.registerModal) return '';
+function renderForgotPasswordModal() {
+  if (!state.forgotModal) return '';
+  const meta = state.forgotMeta;
   return `
-    <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div class="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-2xl border border-slate-100 max-h-[92vh] overflow-y-auto">
+    <div class="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-2xl border border-slate-100 max-h-[90dvh] overflow-y-auto">
         <div class="flex justify-between items-center pb-2 border-b border-slate-100">
-          <div class="flex items-center gap-2">
-            <div class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">${Icons.userCheck}</div>
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center">${Icons.key}</div>
             <div>
-              <h3 class="font-bold text-slate-900 text-sm">Pendaftaran Akun Baru</h3>
-              <p class="text-[10px] text-slate-400">Pengemudi, Pemilik Lahan, atau Juru Parkir</p>
+              <h3 class="font-bold text-slate-900 text-sm">Pemulihan Kata Sandi</h3>
+              <p class="text-[10px] text-slate-500">Langkah ${state.forgotStep} dari 2 • Verifikasi OTP 6 Digit</p>
             </div>
           </div>
-          <button onclick="state.registerModal = false; render();" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+          <button type="button" onclick="state.forgotModal = false; render();" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
         </div>
 
-        <form onsubmit="handleRegisterSubmit(event)" class="space-y-3 pt-1">
-          <div class="space-y-1">
-            <label class="text-xs font-bold text-slate-700">Nama Lengkap *</label>
-            <input type="text" id="reg-name" required placeholder="Nama sesuai KTP" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
-          </div>
-          <div class="grid grid-cols-2 gap-2">
+        ${state.forgotStep === 1 ? `
+          <form onsubmit="handleForgotRequest(event)" class="space-y-3.5 text-xs">
+            <p class="text-slate-600 leading-relaxed">Masukkan nomor HP/WhatsApp atau alamat email yang terdaftar pada akun RuangParkir Anda untuk menerima kode verifikasi (OTP) 6 digit.</p>
             <div class="space-y-1">
-              <label class="text-xs font-bold text-slate-700">No. WhatsApp / HP *</label>
-              <input type="text" id="reg-phone" required placeholder="0857xxxxxxx" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
+              <label class="font-bold text-slate-700">Nomor HP atau Email Terdaftar *</label>
+              <input type="text" id="forgot-identifier" required value="${escHtml(state.forgotIdentifier)}" placeholder="Contoh: 081298765432 atau nama@gmail.com" class="w-full h-11 px-3.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:bg-white focus:border-slate-900">
+            </div>
+            <button type="submit" class="h-12 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-sm cursor-pointer shadow-sm">
+              Kirim Kode Verifikasi (OTP)
+            </button>
+          </form>
+        ` : `
+          <form onsubmit="handleForgotReset(event)" class="space-y-3.5 text-xs">
+            <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl space-y-1.5">
+              <div class="font-bold text-emerald-950">Akun ditemukan: ${escHtml(meta?.account_name || '')}</div>
+              <div class="text-[11px] text-emerald-800">Kode OTP dikirim ke <strong>${escHtml(meta?.masked_phone || '')}</strong> / <strong>${escHtml(meta?.masked_email || '')}</strong> (berlaku ${meta?.expires_minutes || 15} menit).</div>
+              ${meta?.otp_code ? `
+                <div class="mt-2 p-2.5 bg-white border border-emerald-300 rounded-xl flex items-center justify-between gap-2">
+                  <div>
+                    <div class="text-[9px] uppercase font-bold text-slate-400">Notifikasi OTP Lokal</div>
+                    <div class="text-base font-mono font-black tracking-[0.25em] text-slate-900">${escHtml(meta.otp_code)}</div>
+                  </div>
+                  <button type="button" onclick="const el=document.getElementById('forgot-otp'); if(el){ el.value='${escHtml(meta.otp_code)}'; el.focus(); }" class="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold cursor-pointer">Isi OTP</button>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="space-y-1">
+              <label class="font-bold text-slate-700">Kode Verifikasi OTP (6 Digit) *</label>
+              <input type="text" id="forgot-otp" required maxlength="6" inputmode="numeric" placeholder="Masukkan 6 digit kode OTP" class="w-full h-11 px-3.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono font-bold tracking-[0.2em] focus:bg-white focus:border-slate-900">
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="space-y-1">
+                <label class="font-bold text-slate-700">Kata Sandi Baru *</label>
+                <input type="password" id="forgot-new-pass" required minlength="6" placeholder="Min. 6 karakter" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
+              </div>
+              <div class="space-y-1">
+                <label class="font-bold text-slate-700">Konfirmasi Sandi *</label>
+                <input type="password" id="forgot-confirm-pass" required minlength="6" placeholder="Ulangi sandi baru" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
+              </div>
+            </div>
+            <div class="flex gap-2 pt-1">
+              <button type="button" onclick="state.forgotStep = 1; render();" class="h-11 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs cursor-pointer">Kembali</button>
+              <button type="submit" class="h-11 flex-1 bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs cursor-pointer shadow-sm">Simpan Kata Sandi Baru</button>
+            </div>
+          </form>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function captureRegDraftFromDom() {
+  const d = state.regDraft;
+  const g = (id) => document.getElementById(id)?.value;
+  if (g('reg-name') !== undefined) d.name = g('reg-name');
+  if (g('reg-phone') !== undefined) d.phone = g('reg-phone');
+  if (g('reg-email') !== undefined) d.email = g('reg-email');
+  if (g('reg-plate') !== undefined) d.plate = g('reg-plate');
+  if (g('reg-veh-model') !== undefined) d.vehModel = g('reg-veh-model');
+  if (g('reg-address') !== undefined) d.address = g('reg-address');
+  if (g('reg-nik') !== undefined) d.nik = g('reg-nik');
+  if (g('reg-shift') !== undefined) d.shift = g('reg-shift');
+  if (g('reg-bank') !== undefined) d.bank = g('reg-bank');
+}
+
+function setRegRole(nextRole) {
+  captureRegDraftFromDom();
+  state.regRole = nextRole;
+  render();
+}
+
+function setRegVehicleType(nextType) {
+  captureRegDraftFromDom();
+  state.regVehicleType = nextType;
+  render();
+}
+
+function renderRegisterModal() {
+  if (!state.registerModal) return '';
+  const role = state.regRole || 'DRIVER';
+  const d = state.regDraft || {};
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl border border-slate-100 max-h-[92dvh] overflow-y-auto">
+        <div class="flex justify-between items-center pb-2 border-b border-slate-100">
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center font-bold">${Icons.userCheck}</div>
+            <div>
+              <h3 class="font-bold text-slate-900 text-sm">Pendaftaran Akun RuangParkir</h3>
+              <p class="text-[10px] text-slate-500">Lengkapi data sesuai standar peran akun Anda</p>
+            </div>
+          </div>
+          <button type="button" onclick="state.registerModal = false; render();" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+        </div>
+
+        <form onsubmit="handleRegisterSubmit(event)" class="space-y-3 pt-0.5 text-xs">
+          <!-- Pilihan Peran Akun -->
+          <div class="space-y-1">
+            <label class="font-bold text-slate-700">Daftar Sebagai *</label>
+            <div class="grid grid-cols-3 gap-1.5">
+              ${[
+      ['DRIVER', Icons.car, 'Pengemudi', 'Cari & pesan parkir'],
+      ['LANDOWNER', Icons.building, 'Pemilik Lahan', 'Bagi hasil 40%'],
+      ['ATTENDANT', Icons.userCheck, 'Juru Parkir', 'Upah 30% + QR']
+    ].map(([val, ic, title, sub]) => `
+                <button type="button" onclick="setRegRole('${val}')" class="flex flex-col items-center p-2.5 rounded-xl border text-center transition cursor-pointer ${role === val ? 'border-slate-900 bg-slate-900 text-white shadow-xs' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'}">
+                  <span>${ic}</span>
+                  <span class="text-[10.5px] font-bold mt-1 leading-tight">${title}</span>
+                  <span class="text-[9px] mt-0.5 ${role === val ? 'text-emerald-300' : 'text-slate-400'}">${sub}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- Data Identitas Dasar -->
+          <div class="space-y-1">
+            <label class="font-bold text-slate-700">Nama Lengkap (Sesuai KTP) *</label>
+            <input type="text" id="reg-name" required minlength="3" value="${escHtml(d.name || '')}" oninput="state.regDraft.name=this.value" placeholder="Contoh: Farhan Maulana" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <label class="font-bold text-slate-700">No. HP / WhatsApp *</label>
+              <input type="tel" id="reg-phone" required value="${escHtml(d.phone || '')}" oninput="state.regDraft.phone=this.value" placeholder="0812xxxxxxxx" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
             </div>
             <div class="space-y-1">
-              <label class="text-xs font-bold text-slate-700">PIN / Sandi (min. 6) *</label>
+              <label class="font-bold text-slate-700">Email Aktif *</label>
+              <input type="email" id="reg-email" required value="${escHtml(d.email || '')}" oninput="state.regDraft.email=this.value" placeholder="nama@email.com" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
+            </div>
+          </div>
+
+          <!-- Field Khusus Peran -->
+          ${role === 'DRIVER' ? `
+            <div class="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-2.5">
+              <div class="text-[10px] font-bold uppercase tracking-wide text-slate-500">Data Kendaraan Utama</div>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" onclick="setRegVehicleType('MOTOR')" class="h-10 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${state.regVehicleType === 'MOTOR' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}">${Icons.bike}<span>Sepeda Motor</span></button>
+                <button type="button" onclick="setRegVehicleType('MOBIL')" class="h-10 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${state.regVehicleType === 'MOBIL' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}">${Icons.car}<span>Mobil</span></button>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div class="space-y-1">
+                  <label class="font-bold text-slate-700">Nomor Pelat *</label>
+                  <input type="text" id="reg-plate" required value="${escHtml(d.plate || '')}" oninput="state.regDraft.plate=this.value.toUpperCase()" placeholder="N 4821 ABG" class="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase">
+                </div>
+                <div class="space-y-1">
+                  <label class="font-bold text-slate-700">Merk / Tipe</label>
+                  <input type="text" id="reg-veh-model" value="${escHtml(d.vehModel || '')}" oninput="state.regDraft.vehModel=this.value" placeholder="${state.regVehicleType === 'MOBIL' ? 'Honda Brio / Avanza' : 'Honda Vario 160'}" class="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-xs font-medium">
+                </div>
+              </div>
+              <div class="space-y-1">
+                <label class="font-bold text-slate-700">Alamat Domisili (Opsional)</label>
+                <input type="text" id="reg-address" value="${escHtml(d.address || '')}" oninput="state.regDraft.address=this.value" placeholder="Contoh: Jl. Gajayana, Lowokwaru, Malang" class="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-xs font-medium">
+              </div>
+            </div>
+          ` : `
+            <div class="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-2.5">
+              <div class="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                ${role === 'LANDOWNER' ? 'Verifikasi Mitra Pemilik Lahan (40%)' : 'Verifikasi Petugas Juru Parkir (30%)'}
+              </div>
+              <div class="space-y-1">
+                <label class="font-bold text-slate-700">NIK KTP (16 Digit) *</label>
+                <input type="text" id="reg-nik" required minlength="16" maxlength="16" inputmode="numeric" value="${escHtml(d.nik || '')}" oninput="state.regDraft.nik=this.value" placeholder="357305xxxxxxxxxx" class="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold">
+              </div>
+              <div class="space-y-1">
+                <label class="font-bold text-slate-700">${role === 'LANDOWNER' ? 'Alamat Domisili / Lokasi Lahan *' : 'Alamat Domisili Lengkap *'}</label>
+                <input type="text" id="reg-address" required value="${escHtml(d.address || '')}" oninput="state.regDraft.address=this.value" placeholder="Jl. Soekarno Hatta No. 18, Lowokwaru, Malang" class="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-xs font-medium">
+              </div>
+              ${role === 'ATTENDANT' ? `
+                <div class="space-y-1">
+                  <label class="font-bold text-slate-700">Jadwal Shift Tugas *</label>
+                  <select id="reg-shift" onchange="state.regDraft.shift=this.value" class="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-xs font-medium">
+                    ${['Shift Penuh (07:00–21:00)', 'Shift Pagi (07:00–14:00)', 'Shift Siang (14:00–21:00)'].map(sh => `<option value="${sh}" ${d.shift === sh ? 'selected' : ''}>${sh}</option>`).join('')}
+                  </select>
+                </div>
+              ` : ''}
+              <div class="space-y-1">
+                <label class="font-bold text-slate-700">Rekening Bank / E-Wallet Pencairan *</label>
+                <input type="text" id="reg-bank" required value="${escHtml(d.bank || '')}" oninput="state.regDraft.bank=this.value" placeholder="${role === 'LANDOWNER' ? 'BCA 8820-192-331 a.n. Nama Anda' : 'DANA 0878-xxxx-xxxx a.n. Nama Anda'}" class="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-xs font-medium">
+              </div>
+            </div>
+          `}
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <label class="font-bold text-slate-700">Kata Sandi / PIN *</label>
               <input type="password" id="reg-pin" required minlength="6" placeholder="Min. 6 karakter" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
             </div>
-          </div>
-          <div class="space-y-1">
-            <label class="text-xs font-bold text-slate-700">Email (Opsional)</label>
-            <input type="email" id="reg-email" placeholder="nama@email.com" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
-          </div>
-          <div class="space-y-1">
-            <label class="text-xs font-bold text-slate-700">Peran Akun *</label>
-            <div class="grid grid-cols-3 gap-1.5 pt-0.5">
-              <label class="flex flex-col items-center p-2 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 has-checked:border-slate-900 has-checked:bg-slate-50">
-                <input type="radio" name="reg-role" value="DRIVER" checked class="sr-only">
-                <span class="text-xs">${Icons.car}</span><span class="text-[10px] font-bold text-slate-800 mt-1">Pengemudi</span>
-              </label>
-              <label class="flex flex-col items-center p-2 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 has-checked:border-slate-900 has-checked:bg-slate-50">
-                <input type="radio" name="reg-role" value="LANDOWNER" class="sr-only">
-                <span class="text-xs">${Icons.building}</span><span class="text-[10px] font-bold text-slate-800 mt-1">Pemilik Lahan</span>
-              </label>
-              <label class="flex flex-col items-center p-2 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 has-checked:border-slate-900 has-checked:bg-slate-50">
-                <input type="radio" name="reg-role" value="ATTENDANT" class="sr-only">
-                <span class="text-xs">${Icons.userCheck}</span><span class="text-[10px] font-bold text-slate-800 mt-1">Juru Parkir</span>
-              </label>
+            <div class="space-y-1">
+              <label class="font-bold text-slate-700">Konfirmasi Sandi *</label>
+              <input type="password" id="reg-pin-confirm" required minlength="6" placeholder="Ulangi kata sandi" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
             </div>
           </div>
-          <div class="space-y-1">
-            <label class="text-xs font-bold text-slate-700">Plat Kendaraan / No. Rekening Bank</label>
-            <input type="text" id="reg-detail" placeholder="Contoh: N 5544 ZZZ atau BCA 8820-xxx" class="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:border-slate-900">
-          </div>
-          <div class="p-3 bg-emerald-50 border border-emerald-100 rounded-xl flex items-start gap-2">
-            <span class="text-emerald-600 mt-0.5">${Icons.shield}</span>
-            <p class="text-[10px] text-emerald-800 leading-relaxed">Kata sandi dienkripsi dengan <code>bcrypt</code> sesuai UU PDP No. 27/2022.</p>
-          </div>
-          <button type="submit" class="h-12 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-sm transition flex items-center justify-center gap-2 cursor-pointer">
-            <span>Daftar &amp; Masuk</span><span>${Icons.arrowRight}</span>
+
+          <label class="p-3 bg-emerald-50 border border-emerald-100 rounded-xl flex items-start gap-2.5 cursor-pointer">
+            <input type="checkbox" id="reg-agree" checked class="mt-0.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500">
+            <span class="text-[10.5px] text-emerald-900 leading-relaxed">
+              Saya menyetujui Syarat &amp; Ketentuan RuangParkir serta kebijakan enkripsi &amp; perlindungan data pribadi sesuai <strong>UU PDP No. 27/2022</strong>.
+            </span>
+          </label>
+
+          <button type="submit" class="h-12 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-sm transition flex items-center justify-center gap-2 cursor-pointer shadow-md">
+            <span>Daftar &amp; Masuk Sekarang</span><span>${Icons.arrowRight}</span>
           </button>
         </form>
       </div>
@@ -989,7 +1460,8 @@ function mountLeafletMap(filteredSpots, selectedSpot) {
     if (typeof s.lat !== 'number' || typeof s.lng !== 'number') return;
     const isSelected = selectedSpot && selectedSpot.id === s.id;
     const priceBadge = s.category === 'Motor' ? `Rp ${s.priceMotor / 1000}k` : `Rp ${s.priceMobil / 1000}k`;
-    const dotClass = !s.isOpen ? 'bg-slate-400' : ((s.availableCar + s.availableBike) > 0 ? 'bg-emerald-500' : 'bg-rose-500');
+    const isFull = s.isOpen && (s.availableCar + s.availableBike) <= 0;
+    const dotClass = !s.isOpen ? 'bg-slate-400' : (isFull ? 'bg-rose-500' : 'bg-emerald-500');
     const pillClass = !s.isOpen
       ? 'bg-slate-200 text-slate-500 border border-slate-300'
       : (isSelected ? 'bg-slate-900 text-white ring-2 ring-emerald-500' : 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-50');
@@ -1001,7 +1473,7 @@ function mountLeafletMap(filteredSpots, selectedSpot) {
         <div style="position:relative; width:max-content; transform:translate(-50%,-100%); white-space:nowrap;" class="cursor-pointer">
           <div style="width:max-content;" class="px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 shadow-lg ${pillClass}">
             <span class="w-2 h-2 rounded-full shrink-0 ${dotClass}"></span>
-            <span>${s.shortName} • ${s.isOpen ? priceBadge : 'Tutup'}</span>
+            <span>${s.shortName} • ${!s.isOpen ? 'Tutup' : (isFull ? 'Penuh' : priceBadge)}</span>
           </div>
           <div class="w-2 h-2 ${arrowClass} rotate-45 mx-auto -mt-1"></div>
         </div>
@@ -1038,6 +1510,20 @@ async function toggleBookmark(spotId) {
   }
 }
 
+let searchDebounceTimer = null;
+function handleSearchInput(val, inputId) {
+  state.searchQuery = val;
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => {
+    render();
+    const el = document.getElementById(inputId);
+    if (el) {
+      el.focus();
+      try { el.setSelectionRange(val.length, val.length); } catch (_) { }
+    }
+  }, 180);
+}
+
 function renderMapPinsHtml() {
   return `<div id="rp-leaflet-map" class="w-full h-full"></div>`;
 }
@@ -1058,6 +1544,7 @@ function renderHome() {
 
   const isBookmarked = state.bookmarkedSpots.includes(spot.id);
   const displayBasePrice = spot.category === 'Motor' ? spot.priceMotor : spot.priceMobil;
+  const isSpotFull = spot.isOpen && (spot.availableCar + spot.availableBike) <= 0;
 
   // === DESKTOP WEB RESPONSIVE LAYOUT ===
   if (!mob) {
@@ -1069,7 +1556,7 @@ function renderHome() {
           <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-4">
             <div class="flex-1 min-w-[260px] flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 h-11">
               <span class="text-slate-400">${Icons.search}</span>
-              <input type="text" value="${state.searchQuery}" oninput="state.searchQuery = this.value; render();" placeholder="Cari garasi warga, jalan, kampus, atau area Suhat Malang..." class="w-full bg-transparent text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none border-none p-0">
+              <input id="home-search-desktop" type="text" value="${escHtml(state.searchQuery)}" oninput="handleSearchInput(this.value, 'home-search-desktop')" placeholder="Cari garasi warga, jalan, kampus, atau area Suhat Malang..." class="w-full bg-transparent text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none border-none p-0">
               ${state.searchQuery ? `<button onclick="state.searchQuery=''; render();" class="text-slate-400 hover:text-slate-700 cursor-pointer">${Icons.close}</button>` : ''}
             </div>
 
@@ -1122,8 +1609,8 @@ function renderHome() {
                   <div class="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent"></div>
                   <div class="absolute bottom-3 left-3 right-3 flex justify-between items-end">
                     <div>
-                      <span class="px-2 py-0.5 text-[10px] font-bold text-white rounded ${spot.isOpen ? 'bg-emerald-600' : 'bg-rose-600'}">
-                        ${spot.isOpen ? `${spot.availableCar} Mobil • ${spot.availableBike} Motor Kosong` : 'Ditutup Sementara'}
+                      <span class="px-2 py-0.5 text-[10px] font-bold text-white rounded ${!spot.isOpen ? 'bg-rose-600' : (isSpotFull ? 'bg-amber-600' : 'bg-emerald-600')}">
+                        ${!spot.isOpen ? 'Ditutup Sementara' : (isSpotFull ? 'Slot Penuh (0 Kosong)' : `${spot.availableCar} Mobil • ${spot.availableBike} Motor Kosong`)}
                       </span>
                       <h3 class="text-sm font-bold text-white mt-1">${spot.name}</h3>
                     </div>
@@ -1149,8 +1636,8 @@ function renderHome() {
                   </div>
                 </div>
 
-                <button onclick="if(!getSelectedSpot().isOpen){ showToast('Garasi sedang tutup sementara','error'); return; } setScreen('DETAIL');" class="h-12 w-full ${!spot.isOpen ? 'bg-slate-300 text-slate-600' : 'bg-slate-900 hover:bg-black text-white'} font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition shadow-sm">
-                  <span>${!spot.isOpen ? 'Lahan Sedang Tutup' : 'Lihat Detail & Reservasi Slot'}</span><span>${Icons.arrowRight}</span>
+                <button onclick="const s=getSelectedSpot(); if(!s.isOpen){ showToast('Garasi sedang tutup sementara','error'); return; } if((s.availableCar+s.availableBike)<=0){ showToast('Semua slot garasi ini sedang penuh. Pilih lahan terdekat lain.','error'); return; } setScreen('DETAIL');" class="h-12 w-full ${(!spot.isOpen || isSpotFull) ? 'bg-slate-300 text-slate-600' : 'bg-slate-900 hover:bg-black text-white'} font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition shadow-sm">
+                  <span>${!spot.isOpen ? 'Lahan Sedang Tutup' : (isSpotFull ? 'Semua Slot Sedang Penuh' : 'Lihat Detail & Reservasi Slot')}</span><span>${Icons.arrowRight}</span>
                 </button>
               </div>
 
@@ -1177,29 +1664,29 @@ function renderHome() {
 
   // === MOBILE / MODE HP LAYOUT ===
   return `
-    <div class="relative w-full h-full min-h-screen sm:min-h-0 sm:h-full overflow-hidden flex flex-col bg-slate-200 ${state.viewMode === 'MOBILE' ? 'pt-7' : ''}" id="screen-home">
-      <div class="absolute ${state.viewMode === 'MOBILE' ? 'top-7' : 'top-0'} left-0 right-0 z-30 m-3.5 space-y-2">
-        <div class="p-3 bg-white/95 backdrop-blur-md rounded-2xl shadow-sm border border-slate-200/80 flex justify-between items-center">
-          <div class="flex items-center gap-2.5">
-            <div class="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-xs">${Icons.mapPin}</div>
-            <div>
-              <div class="text-xs font-bold text-slate-900 flex items-center gap-1.5"><span>Cari Garasi Sekitar</span><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span></div>
-              <div class="text-[10px] text-slate-500">Lowokwaru, Kota Malang</div>
+    <div class="relative w-full ${state.viewMode === 'MOBILE' ? 'h-full pt-7' : 'h-[100dvh]'} overflow-hidden flex flex-col bg-slate-200" id="screen-home">
+      <div class="absolute ${state.viewMode === 'MOBILE' ? 'top-7' : 'top-0'} left-0 right-0 z-30 m-3 space-y-2">
+        <div class="p-2.5 bg-white/95 backdrop-blur-md rounded-2xl shadow-sm border border-slate-200/80 flex justify-between items-center gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <div class="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-xs shrink-0">${Icons.mapPin}</div>
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-slate-900 flex items-center gap-1.5 truncate"><span>Cari Parkir Malang</span><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span></div>
+              <div class="text-[10px] text-slate-500 truncate">${state.spots.length} titik garasi warga aktif</div>
             </div>
           </div>
-          <div class="flex items-center gap-2 text-right">
+          <div class="flex items-center gap-1.5 text-right shrink-0">
             <div>
-              <div class="text-[10px] text-slate-400">RuangPay</div>
-              <div class="font-bold text-emerald-600 text-xs">${formatIDR(state.walletBalance)}</div>
+              <div class="text-[9px] text-slate-400">RuangPay</div>
+              <div class="font-bold text-emerald-600 text-[11px]">${formatIDR(state.walletBalance)}</div>
             </div>
-            <button onclick="state.topUpModal = true; render();" class="h-8 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl flex items-center gap-1 cursor-pointer border border-slate-200"><span>${Icons.plus}</span><span>Isi</span></button>
+            <button onclick="state.topUpModal = true; render();" class="h-8 px-2 bg-slate-900 hover:bg-black text-white font-semibold text-[11px] rounded-xl flex items-center gap-0.5 cursor-pointer"><span>${Icons.plus}</span><span>Isi</span></button>
           </div>
         </div>
 
         <div class="space-y-1.5">
           <div class="bg-white/95 backdrop-blur-md rounded-xl shadow-sm border border-slate-200/80 p-2.5 flex items-center gap-2">
             <span class="text-slate-400">${Icons.search}</span>
-            <input type="text" value="${state.searchQuery}" oninput="state.searchQuery = this.value; render();" placeholder="Cari jalan, kampus, atau area..." class="w-full bg-transparent text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none border-none p-0">
+            <input id="home-search-mobile" type="text" value="${escHtml(state.searchQuery)}" oninput="handleSearchInput(this.value, 'home-search-mobile')" placeholder="Cari jalan, kampus, atau area..." class="w-full bg-transparent text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none border-none p-0">
             ${state.searchQuery ? `<button onclick="state.searchQuery=''; render();" class="text-slate-400 cursor-pointer">${Icons.close}</button>` : ''}
           </div>
           <div class="flex gap-1.5 overflow-x-auto hide-scrollbar pt-0.5">
@@ -1213,9 +1700,9 @@ function renderHome() {
         </div>
       </div>
 
-      <div class="relative w-full h-full bg-slate-200 overflow-hidden flex items-center justify-center">
+      <div class="relative w-full flex-1 bg-slate-200 overflow-hidden">
         ${renderMapPinsHtml()}
-        <button type="button" onclick="locateUserGPS()" class="absolute right-3.5 bottom-[250px] z-30 h-9 px-3 bg-white/95 hover:bg-white text-slate-900 border border-slate-200 rounded-xl shadow-md text-[11px] font-bold flex items-center gap-1.5 cursor-pointer">
+        <button type="button" onclick="locateUserGPS()" class="absolute right-3 bottom-[244px] z-30 h-9 px-3 bg-white/95 hover:bg-white text-slate-900 border border-slate-200 rounded-xl shadow-md text-[11px] font-bold flex items-center gap-1.5 cursor-pointer">
           <span class="text-emerald-600">${Icons.navigation}</span>
           <span>${state.gpsLoading ? 'GPS...' : (state.userGps ? 'GPS Aktif' : 'Lokasi Saya')}</span>
         </button>
@@ -1227,7 +1714,7 @@ function renderHome() {
             <img src="${spot.photo}" alt="${spot.name}" class="w-20 h-20 rounded-xl object-cover shrink-0 border border-slate-100">
             <div class="flex-1 min-w-0">
               <div class="flex items-center justify-between gap-1 mb-0.5">
-                <span class="px-2 py-0.5 text-[10px] font-semibold rounded ${!spot.isOpen ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-700'}">${!spot.isOpen ? 'Tutup' : `${spot.availableCar} Mbl • ${spot.availableBike} Mtr`}</span>
+                <span class="px-2 py-0.5 text-[10px] font-semibold rounded ${!spot.isOpen ? 'bg-rose-50 text-rose-700' : (isSpotFull ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-700')}">${!spot.isOpen ? 'Tutup' : (isSpotFull ? 'Slot Penuh' : `${spot.availableCar} Mbl • ${spot.availableBike} Mtr`)}</span>
                 <span class="text-[11px] font-medium text-slate-400">${getSpotDistanceLabel(spot)}</span>
               </div>
               <h3 class="font-bold text-slate-900 text-xs truncate leading-snug">${spot.name}</h3>
@@ -1242,8 +1729,8 @@ function renderHome() {
             </div>
           </div>
           <div class="flex gap-2 pt-1 border-t border-slate-100">
-            <button onclick="if(!getSelectedSpot().isOpen){ showToast('Garasi sedang ditutup sementara','error'); return; } setScreen('DETAIL');" class="flex-1 h-11 ${!spot.isOpen ? 'bg-slate-300 text-slate-600' : 'bg-slate-900 hover:bg-black text-white'} font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-sm">
-              <span>${!spot.isOpen ? 'Lahan Tutup' : 'Pilih & Booking'}</span><span>${Icons.arrowRight}</span>
+            <button onclick="const s=getSelectedSpot(); if(!s.isOpen){ showToast('Garasi sedang ditutup sementara','error'); return; } if((s.availableCar+s.availableBike)<=0){ showToast('Semua slot sedang penuh. Pilih lahan lain.','error'); return; } setScreen('DETAIL');" class="flex-1 h-11 ${(!spot.isOpen || isSpotFull) ? 'bg-slate-300 text-slate-600' : 'bg-slate-900 hover:bg-black text-white'} font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-sm">
+              <span>${!spot.isOpen ? 'Lahan Tutup' : (isSpotFull ? 'Slot Penuh' : 'Pilih & Booking')}</span><span>${Icons.arrowRight}</span>
             </button>
             <button onclick="toggleBookmark(${spot.id})" class="w-11 h-11 bg-slate-100 text-slate-700 rounded-xl flex items-center justify-center cursor-pointer border border-slate-200">${isBookmarked ? Icons.bookmarkFilled : Icons.bookmark}</button>
             <button onclick="openGoogleMapsRoute(${spot.id})" class="w-11 h-11 bg-slate-100 text-slate-700 rounded-xl flex items-center justify-center cursor-pointer border border-slate-200" title="Buka Rute Google Maps">${Icons.navigation}</button>
@@ -1310,6 +1797,30 @@ function renderDetail() {
               </div>
               <p class="text-[11px] text-slate-500 pt-1"><strong>Patokan Akses:</strong> ${spot.accessNote}</p>
             </div>
+
+            <!-- Ulasan Nyata Pengguna -->
+            <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/80 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Ulasan Pengendara (${spot.reviews})</span>
+                <span class="inline-flex items-center gap-1 text-xs font-bold text-slate-900">${Icons.star}<span>${spot.rating} / 5.0</span></span>
+              </div>
+              ${(spot.recentReviews && spot.recentReviews.length > 0) ? spot.recentReviews.map(rv => `
+                <div class="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <div class="w-7 h-7 rounded-lg bg-slate-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">${escHtml(rv.avatarText || 'RP')}</div>
+                      <div class="min-w-0">
+                        <div class="text-xs font-bold text-slate-900 truncate">${escHtml(rv.driverName)}</div>
+                        <div class="text-[10px] text-slate-400">${escHtml(rv.date)}</div>
+                      </div>
+                    </div>
+                    <span class="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg text-[10px] font-bold shrink-0">${rv.rating}.0 ★</span>
+                  </div>
+                  ${rv.comment ? `<p class="text-[11px] text-slate-600 leading-relaxed">"${escHtml(rv.comment)}"</p>` : ''}
+                  ${rv.feedbackTags && rv.feedbackTags.length > 0 ? `<div class="flex flex-wrap gap-1">${rv.feedbackTags.map(tg => `<span class="px-2 py-0.5 bg-white border border-slate-200 rounded-full text-[9.5px] font-medium text-slate-600">${escHtml(tg)}</span>`).join('')}</div>` : ''}
+                </div>
+              `).join('') : `<div class="text-xs text-slate-400 py-2">Belum ada ulasan tertulis untuk lahan ini.</div>`}
+            </div>
           </div>
 
           <div class="${mob ? 'space-y-4' : 'lg:col-span-5 space-y-4'}">
@@ -1343,8 +1854,8 @@ function renderDetail() {
                 <strong>Aturan Flat 1–3 Jam:</strong> Tidak ada pengembalian sisa waktu bila keluar &lt; 3 jam, dan <strong>Rp 0 tambahan</strong> bila &le; 3 jam. Overstay &gt; 3 jam +Rp 1.000/jam.
               </div>
               ${!mob ? `
-                <button onclick="if(getSelectedSpot().slotsCar === 0) state.vehicleType='MOTOR'; setScreen('CHECKOUT')" class="h-12 w-full rounded-xl font-bold text-sm transition active:scale-[0.99] shadow-md flex items-center justify-center gap-2 cursor-pointer bg-slate-900 hover:bg-black text-white">
-                  <span>Lanjut ke Form Reservasi</span><span>${Icons.arrowRight}</span>
+                <button onclick="const s=getSelectedSpot(); if(!s.isOpen){ showToast('Garasi sedang tutup sementara','error'); return; } if((s.availableCar+s.availableBike)<=0){ showToast('Semua slot sedang penuh','error'); return; } if(s.availableCar === 0) state.vehicleType='MOTOR'; setScreen('CHECKOUT')" class="h-12 w-full rounded-xl font-bold text-sm transition active:scale-[0.99] shadow-md flex items-center justify-center gap-2 cursor-pointer ${(!spot.isOpen || (spot.availableCar + spot.availableBike) <= 0) ? 'bg-slate-300 text-slate-600' : 'bg-slate-900 hover:bg-black text-white'}">
+                  <span>${!spot.isOpen ? 'Lahan Sedang Tutup' : ((spot.availableCar + spot.availableBike) <= 0 ? 'Semua Slot Sedang Penuh' : 'Lanjut ke Form Reservasi')}</span><span>${Icons.arrowRight}</span>
                 </button>
               ` : ''}
             </div>
@@ -1354,8 +1865,8 @@ function renderDetail() {
 
       ${mob ? `
         <div class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white/95 backdrop-blur-md border-t border-slate-200 p-4 z-40 shadow-lg">
-          <button onclick="if(getSelectedSpot().slotsCar === 0) state.vehicleType='MOTOR'; setScreen('CHECKOUT')" class="h-14 min-h-[54px] w-full rounded-2xl font-bold text-base transition active:scale-[0.98] shadow-md flex items-center justify-center gap-2.5 cursor-pointer bg-slate-900 hover:bg-black text-white">
-            <span>Lanjut ke Form Reservasi</span><span>${Icons.arrowRight}</span>
+          <button onclick="const s=getSelectedSpot(); if(!s.isOpen){ showToast('Garasi sedang tutup sementara','error'); return; } if((s.availableCar+s.availableBike)<=0){ showToast('Semua slot sedang penuh','error'); return; } if(s.availableCar === 0) state.vehicleType='MOTOR'; setScreen('CHECKOUT')" class="h-14 min-h-[54px] w-full rounded-2xl font-bold text-base transition active:scale-[0.98] shadow-md flex items-center justify-center gap-2.5 cursor-pointer ${(!spot.isOpen || (spot.availableCar + spot.availableBike) <= 0) ? 'bg-slate-300 text-slate-600' : 'bg-slate-900 hover:bg-black text-white'}">
+            <span>${!spot.isOpen ? 'Lahan Sedang Tutup' : ((spot.availableCar + spot.availableBike) <= 0 ? 'Semua Slot Sedang Penuh' : 'Lanjut ke Form Reservasi')}</span><span>${Icons.arrowRight}</span>
           </button>
         </div>
       ` : ''}
@@ -1456,7 +1967,7 @@ function reopenMidtransPopup() {
   }
 }
 
-async function verifyMidtransOrder(orderId) {
+async function verifyMidtransOrder(orderId, retryCount = 0) {
   if (!orderId) return;
   try {
     const res = await apiRequest('./api/midtrans.php?action=verify', {
@@ -1467,12 +1978,16 @@ async function verifyMidtransOrder(orderId) {
       const purpose = res.purpose || state.pendingMidtransOrder?.purpose;
       state.pendingMidtransOrder = null;
       await refreshAllData();
+      lastSyncFingerprint = buildLiveSyncFingerprint();
+      notifyCrossTabMutation('midtrans_paid');
       showToast(res.message);
       if (purpose === 'BOOKING') {
         setScreen('TICKET');
       } else {
         render();
       }
+    } else if (retryCount < 2 && (res.midtrans_status === 'PENDING' || res.midtrans_status === 'CAPTURE')) {
+      setTimeout(() => verifyMidtransOrder(orderId, retryCount + 1), 1500);
     } else {
       if (state.pendingMidtransOrder) {
         state.pendingMidtransOrder.status = res.midtrans_status || 'PENDING';
@@ -1527,6 +2042,7 @@ function renderMidtransPendingModal() {
 }
 
 async function handleBookingPayment(usingRuangPass) {
+  if (state.isBusy) return;
   const spot = getSelectedSpot();
   const plateEl = document.getElementById('checkout-plate-input');
   if (plateEl && plateEl.value.trim() !== '') {
@@ -1545,6 +2061,7 @@ async function handleBookingPayment(usingRuangPass) {
     return;
   }
 
+  state.isBusy = true;
   try {
     const res = await apiRequest('./api/bookings.php?action=create', {
       method: 'POST',
@@ -1559,6 +2076,8 @@ async function handleBookingPayment(usingRuangPass) {
       }
     });
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('booking_created');
     state.promoCode = '';
     state.discountAmount = 0;
     showToast(res.message);
@@ -1569,6 +2088,8 @@ async function handleBookingPayment(usingRuangPass) {
       render();
     }
     showToast(err.message, 'error');
+  } finally {
+    state.isBusy = false;
   }
 }
 
@@ -1765,20 +2286,63 @@ function renderCheckout() {
 }
 
 // ==========================================
-// DRIVER: E-TICKET (NO SIMULATION BUTTON — REAL CANCEL & REAL SYNC!)
+// DRIVER: E-TICKET (REAL QR DOWNLOAD, REAL CANCEL & LIVE SYNC)
 // ==========================================
+function downloadTicketQrPng(bookingCode) {
+  const host = document.getElementById('ticket-qr-canvas');
+  if (!host) return;
+  const srcCanvas = host.querySelector('canvas');
+  const srcImg = host.querySelector('img');
+  const out = document.createElement('canvas');
+  out.width = 320;
+  out.height = 360;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 14px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('RUANGPARKIR E-TICKET', 160, 28);
+  const drawAndSave = (source) => {
+    ctx.drawImage(source, 40, 44, 240, 240);
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText('#' + bookingCode, 160, 322);
+    ctx.font = '11px sans-serif';
+    ctx.fillStyle = '#475569';
+    ctx.fillText('Tunjukkan QR ke Juru Parkir saat Check-In / Out', 160, 344);
+    const a = document.createElement('a');
+    a.href = out.toDataURL('image/png');
+    a.download = `RuangParkir-${bookingCode}.png`;
+    a.click();
+    showToast(`QR E-Tiket #${bookingCode} berhasil diunduh (.PNG).`);
+  };
+  if (srcCanvas) {
+    drawAndSave(srcCanvas);
+  } else if (srcImg && srcImg.complete) {
+    drawAndSave(srcImg);
+  } else {
+    showToast('QR Code sedang dimuat, silakan coba sesaat lagi.', 'error');
+  }
+}
+
 async function handleCancelBooking(bookingId) {
+  if (state.isBusy) return;
   if (!confirm('Batalkan reservasi ini? Slot akan dilepas dan deposit dikembalikan.')) return;
+  state.isBusy = true;
   try {
     const res = await apiRequest('./api/bookings.php?action=cancel', {
       method: 'POST',
       body: { booking_id: bookingId }
     });
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('booking_cancelled');
     showToast(res.message);
     setScreen('HOME');
   } catch (err) {
     showToast(err.message, 'error');
+  } finally {
+    state.isBusy = false;
   }
 }
 
@@ -1787,7 +2351,7 @@ function renderTicket() {
   const ticket = state.activeBooking;
   if (!ticket || ticket.status === 'CANCELLED') {
     return `
-      <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-ticket">
+      <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-ticket">
         ${renderDesktopNavbar('TICKET')}
         <div class="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
           <div class="w-16 h-16 bg-slate-100 rounded-2xl flex items-center justify-center text-slate-400">${Icons.ticket}</div>
@@ -1804,7 +2368,7 @@ function renderTicket() {
   const isFinished = ticket.status === 'FINISHED';
 
   return `
-    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-ticket">
+    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-ticket">
       ${renderDesktopNavbar('TICKET')}
       ${mob ? `
         <div class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3 flex items-center justify-between">
@@ -1838,6 +2402,9 @@ function renderTicket() {
                 <span class="text-[9px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">${isWaiting ? 'Scan Jukir' : (isFinished ? 'Selesai' : 'Aktif')}</span>
               </div>
             </div>
+            <button type="button" onclick="downloadTicketQrPng('${escHtml(ticket.code)}')" class="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-semibold cursor-pointer transition">
+              <span>${Icons.download}</span><span>Simpan QR (.PNG)</span>
+            </button>
 
             <div class="text-lg font-black text-slate-900 mt-4 tracking-tight">[${ticket.vehicle}] ${ticket.plate}</div>
             <div class="text-xs text-slate-500 font-medium mt-0.5">${ticket.spotName} • ${ticket.slot}</div>
@@ -1848,7 +2415,7 @@ function renderTicket() {
                 <span>${isWaiting ? 'Status Argometer' : 'Durasi Parkir Server'}</span>
                 <span class="px-2 py-0.5 rounded text-[10px] ${isWaiting ? 'bg-amber-100 text-amber-800' : (isFinished ? 'bg-slate-200 text-slate-700' : 'bg-emerald-100 text-emerald-800')}">${isWaiting ? 'Menunggu Jukir' : (isFinished ? ticket.duration : 'Berjalan Live')}</span>
               </div>
-              <div id="ticket-live-timer" class="text-3xl font-black ${isWaiting ? 'text-slate-400' : 'text-slate-900'} font-mono tracking-widest mt-1.5">${formatDuration(state.parkingSecondsElapsed)}</div>
+              <div id="ticket-live-timer" class="text-3xl font-black ${isWaiting ? 'text-slate-400' : (isFinished ? 'text-emerald-700' : 'text-slate-900')} font-mono tracking-widest mt-1.5">${isFinished ? (ticket.elapsedSec > 0 ? formatDuration(ticket.elapsedSec) : escHtml(ticket.duration)) : formatDuration(state.parkingSecondsElapsed)}</div>
               <div class="mt-2 pt-2 border-t border-slate-200 flex justify-between text-[11px] text-slate-500">
                 <span>Batas Kuota Flat:</span><span class="font-bold text-emerald-700">03:00:00 (Flat 3 Jam)</span>
               </div>
@@ -1876,7 +2443,8 @@ function renderTicket() {
                 </button>
               ` : (isFinished ? `
                 <div class="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs space-y-1.5">
-                  <div class="flex justify-between text-slate-500"><span>Durasi Aktual:</span><strong class="text-slate-900">${ticket.duration}</strong></div>
+                  <div class="flex justify-between text-slate-500"><span>Durasi Aktual:</span><strong class="text-slate-900">${escHtml(ticket.duration)}</strong></div>
+                  ${ticket.overstayPaid > 0 ? `<div class="flex justify-between text-amber-700"><span>Biaya Overstay (${ticket.overstayHours} Jam):</span><strong>+${formatIDR(ticket.overstayPaid)}</strong></div>` : ''}
                   <div class="flex justify-between text-slate-500"><span>Total Bayar:</span><strong class="text-emerald-700">${ticket.usedRuangPass && ticket.cost === 0 ? '1 Kuota RuangPass' : formatIDR(ticket.cost)}</strong></div>
                 </div>
                 ${ticket.isRated ? `
@@ -1934,7 +2502,7 @@ function handleRatingHistory(code) {
 function renderDriverHistory() {
   const mob = isMobileView();
   return `
-    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-driver-history">
+    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-driver-history">
       ${renderDesktopNavbar('DRIVER_HISTORY')}
       ${mob ? `
         <div class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3 flex items-center justify-between">
@@ -1992,6 +2560,8 @@ async function toggleGarageOpen(garageId) {
   try {
     const res = await apiRequest('./api/spots.php?action=toggle', { method: 'POST', body: { spot_id: Number(garageId) } });
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('spot_toggled');
     showToast(res.message);
   } catch (err) { showToast(err.message, 'error'); }
 }
@@ -2002,9 +2572,10 @@ async function handleSaveNewGarage(e) {
   const address = (document.getElementById('new_garage_address')?.value || '').trim();
   const slots_car = parseInt(document.getElementById('new_garage_car_slots')?.value || '2', 10);
   const slots_bike = parseInt(document.getElementById('new_garage_bike_slots')?.value || '5', 10);
+  const attendant_id = parseInt(document.getElementById('new_garage_attendant')?.value || '0', 10);
   const latRaw = parseFloat(document.getElementById('new_garage_lat')?.value || '');
   const lngRaw = parseFloat(document.getElementById('new_garage_lng')?.value || '');
-  const body = { name, address, access_note: address, slots_car, slots_bike };
+  const body = { name, address, access_note: address, slots_car, slots_bike, attendant_id };
   if (!Number.isNaN(latRaw) && !Number.isNaN(lngRaw)) {
     body.lat = latRaw;
     body.lng = lngRaw;
@@ -2013,6 +2584,8 @@ async function handleSaveNewGarage(e) {
     const res = await apiRequest('./api/spots.php?action=create', { method: 'POST', body });
     state.addGarageModal = false;
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('spot_created');
     showToast(res.message);
   } catch (err) { showToast(err.message, 'error'); }
 }
@@ -2038,15 +2611,29 @@ function fillNewGarageGps() {
 async function handleSaveEditQuota(e) {
   e.preventDefault();
   const g = state.editQuotaGarage;
-  if (!g) return;
+  if (!g || state.isBusy) return;
+  const name = (document.getElementById('edit_garage_name')?.value || g.name).trim();
+  const address = (document.getElementById('edit_garage_address')?.value || g.address).trim();
+  const access_note = (document.getElementById('edit_garage_access')?.value || g.accessNote || address).trim();
   const slots_car = parseInt(document.getElementById('edit_quota_car')?.value || '0', 10);
   const slots_bike = parseInt(document.getElementById('edit_quota_bike')?.value || '0', 10);
+  const attendant_id = parseInt(document.getElementById('edit_garage_attendant')?.value || '0', 10);
+  state.isBusy = true;
   try {
-    const res = await apiRequest('./api/spots.php?action=update_quota', { method: 'POST', body: { spot_id: g.id, slots_car, slots_bike } });
+    const res = await apiRequest('./api/spots.php?action=update', {
+      method: 'POST',
+      body: { spot_id: g.id, name, address, access_note, slots_car, slots_bike, attendant_id }
+    });
     state.editQuotaGarage = null;
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('spot_updated');
     showToast(res.message);
-  } catch (err) { showToast(err.message, 'error'); }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.isBusy = false;
+  }
 }
 
 function renderLandowner() {
@@ -2055,7 +2642,7 @@ function renderLandowner() {
   const activeList = state.parkedVehicles;
 
   return `
-    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-landowner">
+    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-landowner">
       ${renderDesktopNavbar('LANDOWNER')}
 
       <div class="${mob ? '' : 'max-w-6xl w-full mx-auto px-5 py-6 space-y-6'}">
@@ -2084,7 +2671,7 @@ function renderLandowner() {
           <div class="${mob ? 'pt-4 border-t border-slate-800' : 'lg:col-span-4'} flex justify-between items-center gap-3">
             <div>
               <div class="text-[11px] text-slate-400 font-medium">Bagi Hasil Pemilik (40% Utuh)</div>
-              <div class="text-2xl font-black text-white mt-0.5">${formatIDR(state.landownerBalance)}</div>
+              <div class="text-2xl font-black text-white mt-0.5">${formatIDR(state.walletBalance)}</div>
               <div class="text-[11px] text-emerald-400 font-medium">Pendapatan Hari Ini: ${formatIDR(state.todayRevenue)}</div>
             </div>
             <button onclick="state.withdrawModal = true; render();" class="h-10 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"><span>Tarik Dana</span><span>${Icons.arrowRight}</span></button>
@@ -2144,7 +2731,7 @@ function renderLandowner() {
 function renderLandownerManage() {
   const mob = isMobileView();
   return `
-    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-landowner-manage">
+    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-landowner-manage">
       ${renderDesktopNavbar('LANDOWNER_MANAGE')}
       ${mob ? `
         <div class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3 flex items-center justify-between">
@@ -2173,7 +2760,8 @@ function renderLandownerManage() {
                     <h4 class="font-bold text-slate-900 text-sm">${g.name}</h4>
                     <span class="px-2 py-0.5 text-[10px] font-semibold rounded ${g.isOpen ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}">${g.isOpen ? 'Buka' : 'Tutup'}</span>
                   </div>
-                  <p class="text-xs text-slate-500 mt-0.5">${g.address}</p>
+                  <p class="text-xs text-slate-500 mt-0.5">${escHtml(g.address)}</p>
+                  <p class="text-[11px] text-emerald-700 font-semibold mt-1">Petugas Jukir: ${escHtml(g.jukirName || 'Belum ditugaskan')}</p>
                 </div>
               </div>
               <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-100">
@@ -2190,7 +2778,7 @@ function renderLandownerManage() {
               </div>
               <div class="flex gap-2 pt-1">
                 <button onclick="toggleGarageOpen(${g.id})" class="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer">${g.isOpen ? 'Tutup Sementara' : 'Buka Garasi'}</button>
-                <button onclick="state.editQuotaGarage = state.myGarages.find(x => x.id === ${g.id}); render();" class="px-3.5 py-2 bg-slate-900 hover:bg-black text-white text-xs font-semibold rounded-xl cursor-pointer">Atur Kuota</button>
+                <button onclick="state.editQuotaGarage = state.myGarages.find(x => x.id === ${g.id}); render();" class="px-3.5 py-2 bg-slate-900 hover:bg-black text-white text-xs font-semibold rounded-xl cursor-pointer">Edit Garasi &amp; Jukir</button>
               </div>
             </div>
           `).join('')}
@@ -2218,6 +2806,14 @@ function renderAddGarageModal() {
             <div><label class="block font-semibold text-slate-700 mb-1">Slot Mobil *</label><input id="new_garage_car_slots" type="number" min="0" max="50" value="3" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
             <div><label class="block font-semibold text-slate-700 mb-1">Slot Motor *</label><input id="new_garage_bike_slots" type="number" min="0" max="100" value="6" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
           </div>
+          ${state.attendantsList.length > 0 ? `
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Pilih Juru Parkir Penjaga</label>
+              <select id="new_garage_attendant" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium text-xs">
+                ${state.attendantsList.map(a => `<option value="${a.id}">${escHtml(a.name)} (${escHtml(a.attendantCode)}) — ${escHtml(a.shiftSchedule)}</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
           <div class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
             <div class="flex items-center justify-between">
               <span class="text-[10px] font-bold uppercase text-slate-500">Koordinat Peta GPS (Opsional)</span>
@@ -2239,17 +2835,28 @@ function renderEditQuotaModal() {
   if (!state.editQuotaGarage) return '';
   const g = state.editQuotaGarage;
   return `
-    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative">
-        <button onclick="state.editQuotaGarage = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
-        <h3 class="text-base font-bold text-slate-900">Atur Kuota Slot Garasi</h3>
-        <p class="text-xs text-slate-500 mt-0.5 truncate">${g.name}</p>
+    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-md text-left shadow-2xl relative max-h-[92dvh] overflow-y-auto">
+        <button type="button" onclick="state.editQuotaGarage = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+        <h3 class="text-base font-bold text-slate-900">Edit Garasi &amp; Penugasan Jukir</h3>
+        <p class="text-[11px] text-slate-500 mt-0.5">Terparkir saat ini: ${g.occupiedCar} mobil, ${g.occupiedBike} motor</p>
         <form onsubmit="handleSaveEditQuota(event)" class="space-y-3 mt-4 text-xs">
+          <div><label class="block font-semibold text-slate-700 mb-1">Nama Garasi / Lahan *</label><input id="edit_garage_name" type="text" required value="${escHtml(g.name)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          <div><label class="block font-semibold text-slate-700 mb-1">Alamat Lengkap *</label><input id="edit_garage_address" type="text" required value="${escHtml(g.address)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          <div><label class="block font-semibold text-slate-700 mb-1">Patokan Akses Gang</label><input id="edit_garage_access" type="text" value="${escHtml(g.accessNote || g.address)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
           <div class="grid grid-cols-2 gap-2">
-            <div><label class="block font-semibold text-slate-700 mb-1">Total Slot Mobil</label><input id="edit_quota_car" type="number" min="0" max="50" value="${g.slotsCar}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
-            <div><label class="block font-semibold text-slate-700 mb-1">Total Slot Motor</label><input id="edit_quota_bike" type="number" min="0" max="100" value="${g.slotsBike}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
+            <div><label class="block font-semibold text-slate-700 mb-1">Total Slot Mobil (min. ${g.occupiedCar})</label><input id="edit_quota_car" type="number" min="${g.occupiedCar}" max="50" value="${g.slotsCar}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
+            <div><label class="block font-semibold text-slate-700 mb-1">Total Slot Motor (min. ${g.occupiedBike})</label><input id="edit_quota_bike" type="number" min="${g.occupiedBike}" max="100" value="${g.slotsBike}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
           </div>
-          <button type="submit" class="h-11 w-full bg-slate-900 hover:bg-black text-white font-bold rounded-xl cursor-pointer">Simpan Perubahan Kuota</button>
+          ${state.attendantsList.length > 0 ? `
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Juru Parkir Penanggung Jawab (30%)</label>
+              <select id="edit_garage_attendant" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium text-xs">
+                ${state.attendantsList.map(a => `<option value="${a.id}" ${g.attendantId === a.id ? 'selected' : ''}>${escHtml(a.name)} (${escHtml(a.attendantCode)}) — ${escHtml(a.shiftSchedule)}</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
+          <button type="submit" class="h-11 w-full bg-slate-900 hover:bg-black text-white font-bold rounded-xl cursor-pointer">Simpan Perubahan Garasi</button>
         </form>
       </div>
     </div>
@@ -2257,54 +2864,136 @@ function renderEditQuotaModal() {
 }
 
 // ==========================================
-// ATTENDANT: TERMINAL POS SCANNER & LOGS
+// ATTENDANT: TERMINAL POS SCANNER (REAL CAMERA + UPLOAD QR) & LOGS
 // ==========================================
 async function confirmCheckIn(bookingId = null, bookingCode = null) {
+  if (state.isBusy) return;
+  state.isBusy = true;
   try {
     const res = await apiRequest('./api/attendant.php?action=scan_in', {
       method: 'POST',
       body: { booking_id: bookingId || 0, booking_code: bookingCode || '' }
     });
     state.scannerModal = false;
+    state.scannerLockedTarget = null;
+    state.scannerError = null;
+    state.manualCodeInput = '';
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('scan_in');
     showToast(res.message);
-  } catch (err) { showToast(err.message, 'error'); }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.isBusy = false;
+  }
+}
+
+function playBeepSuccess() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1046.5, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1567.98, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.18, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.22);
+  } catch (_) { }
 }
 
 function openScanner(mode = 'IN', targetBooking = null) {
+  if (!state.activeSpot) {
+    state.switchSpotModal = true;
+    render();
+    showToast('Pilih Pos Jaga aktif terlebih dahulu sebelum membuka pemindai QR.', 'error');
+    return;
+  }
+  stopQrCameraStream();
   state.scannerMode = mode;
-  state.scannerTargetBooking = targetBooking || (mode === 'IN' ? state.waitingQueue[0] : state.parkedVehicles.find(v => v.status === 'ACTIVE'));
+  // Jika dibuka dari baris kendaraan tertentu, kunci target agar kode berbeda TIDAK BISA lolos!
+  state.scannerLockedTarget = targetBooking || null;
+  state.scannerTargetBooking = targetBooking || (mode === 'IN' ? state.waitingQueue[0] : state.parkedVehicles.find(v => v.status === 'ACTIVE')) || null;
+  state.manualCodeInput = '';
+  state.scannerError = null;
+  state.cameraError = null;
   state.scannerModal = true;
   render();
+  // Otomatis buka kamera fisik saat modal scanner dibuka (degradasi halus bila tanpa kamera)
+  setTimeout(() => {
+    if (state.scannerModal && !window._activeMediaStream) {
+      startPhysicalCamera(true);
+    }
+  }, 120);
 }
 
 let qrScanRafId = null;
+let qrDecodeBusy = false;
 
 function stopQrCameraStream() {
   if (qrScanRafId) {
     cancelAnimationFrame(qrScanRafId);
     qrScanRafId = null;
   }
+  qrDecodeBusy = false;
   if (window._activeMediaStream) {
     window._activeMediaStream.getTracks().forEach(t => t.stop());
     window._activeMediaStream = null;
   }
+  state.cameraActive = false;
 }
 
 function closeScanner() {
   stopQrCameraStream();
   state.scannerModal = false;
+  state.scannerLockedTarget = null;
+  state.scannerError = null;
+  state.manualCodeInput = '';
   render();
 }
 
-async function handleScannerConfirm() {
-  stopQrCameraStream();
-  state.scannerModal = false;
-  const target = state.scannerTargetBooking;
-  if (!target) {
-    showToast('Tidak ada kendaraan pada daftar antrean ini.', 'error');
+function showScannerInlineError(msg) {
+  state.scannerError = msg;
+  const errEl = document.getElementById('scanner-inline-error');
+  if (errEl) {
+    errEl.textContent = msg;
+    errEl.classList.remove('hidden');
+  }
+  showToast(msg, 'error');
+}
+
+async function handleScannerConfirm(verifiedDirectly = false) {
+  // Jika ada teks yang diketik di kotak kode dan belum diverifikasi, WAJIB verifikasi kode dulu (jangan pernah abaikan kode salah!)
+  const typedRaw = (document.getElementById('scanner-manual-code')?.value || state.manualCodeInput || '').trim();
+  if (!verifiedDirectly && typedRaw !== '') {
+    await handleManualCodeVerify();
     return;
   }
+
+  const target = state.scannerLockedTarget || state.scannerTargetBooking;
+  if (!target) {
+    showScannerInlineError('Tidak ada kendaraan pada daftar antrean ini.');
+    return;
+  }
+  // Pastikan status target sesuai mode scanner (tidak boleh silang IN/OUT!)
+  if (state.scannerMode === 'IN' && target.status !== 'WAITING_CHECKIN') {
+    showScannerInlineError(`Tiket #${target.code} tidak berstatus Menunggu Check-In.`);
+    return;
+  }
+  if (state.scannerMode === 'OUT' && target.status !== 'ACTIVE') {
+    showScannerInlineError(`Tiket #${target.code} belum Check-In atau tidak berstatus Parkir Aktif.`);
+    return;
+  }
+
+  stopQrCameraStream();
+  state.scannerModal = false;
+  state.scannerError = null;
   if (state.scannerMode === 'IN') {
     await confirmCheckIn(target.id, target.code);
   } else {
@@ -2315,199 +3004,474 @@ async function handleScannerConfirm() {
   }
 }
 
+async function processDecodedQrText(rawText, isFromCamera = false) {
+  const cleanCode = String(rawText || '').trim().toUpperCase().replace(/^#/, '');
+  if (!cleanCode) return false;
+
+  // 1. Jika scanner dibuka untuk target tiket spesifik, kode WAJIB persis sama dengan target!
+  if (state.scannerLockedTarget) {
+    const lockedCode = state.scannerLockedTarget.code.toUpperCase();
+    if (cleanCode !== lockedCode) {
+      if (!isFromCamera) {
+        showScannerInlineError(`Kode #${cleanCode} tidak cocok! Tiket yang sedang dipilih adalah #${lockedCode} (${state.scannerLockedTarget.plate}).`);
+      }
+      return false;
+    }
+    playBeepSuccess();
+    state.scannerTargetBooking = state.scannerLockedTarget;
+    state.manualCodeInput = '';
+    state.scannerError = null;
+    showToast(`Kode Terverifikasi: #${lockedCode} (${state.scannerLockedTarget.plate})`);
+    await handleScannerConfirm(true);
+    return true;
+  }
+
+  // 2. Mode scanner bebas: cocokkan HANYA dengan status yang sesuai mode (IN = WAITING_CHECKIN, OUT = ACTIVE)!
+  const expectedList = state.scannerMode === 'IN'
+    ? state.waitingQueue
+    : state.parkedVehicles.filter(v => v.status === 'ACTIVE');
+  const matched = expectedList.find(b => b.code.toUpperCase() === cleanCode);
+  if (matched) {
+    playBeepSuccess();
+    state.scannerTargetBooking = matched;
+    state.manualCodeInput = '';
+    state.scannerError = null;
+    showToast(`QR Valid Terbaca: #${matched.code} (${matched.plate})`);
+    await handleScannerConfirm(true);
+    return true;
+  }
+
+  // 3. Tolak tegas jika kode berada di status berlawanan (JANGAN pernah auto-switch!)
+  const otherList = state.scannerMode === 'IN'
+    ? state.parkedVehicles.filter(v => v.status === 'ACTIVE')
+    : state.waitingQueue;
+  const otherMatch = otherList.find(b => b.code.toUpperCase() === cleanCode);
+  if (otherMatch) {
+    if (!isFromCamera) {
+      const msg = state.scannerMode === 'IN'
+        ? `Ditolak: Tiket #${otherMatch.code} sudah berstatus Parkir Aktif. Gunakan menu Scan Keluar (Check-Out).`
+        : `Ditolak: Tiket #${otherMatch.code} belum Check-In. Lakukan Scan Masuk (Check-In) terlebih dahulu.`;
+      showScannerInlineError(msg);
+    }
+    return false;
+  }
+
+  if (!isFromCamera) {
+    const posName = state.activeSpot ? state.activeSpot.shortName : 'Pos Jaga Anda';
+    showScannerInlineError(`Kode booking #${cleanCode} tidak ditemukan pada antrean ${state.scannerMode === 'IN' ? 'Check-In' : 'Parkir Aktif'} di ${posName}.`);
+  }
+  return false;
+}
+
 async function handleManualCodeVerify() {
   const raw = (document.getElementById('scanner-manual-code')?.value || state.manualCodeInput || '').trim().toUpperCase().replace(/^#/, '');
-  const list = state.scannerMode === 'IN' ? state.waitingQueue : state.parkedVehicles.filter(v => v.status === 'ACTIVE');
-  const found = raw ? list.find(b => b.code.toUpperCase() === raw) : list[0];
-  if (!found) {
-    showToast('Kode booking tidak ditemukan pada antrean aktif.', 'error');
+  if (!raw) {
+    showScannerInlineError('Masukkan kode booking E-Tiket terlebih dahulu (contoh: RP-90101).');
     return;
   }
-  state.scannerTargetBooking = found;
-  state.manualCodeInput = '';
-  await handleScannerConfirm();
+  await processDecodedQrText(raw, false);
 }
 
 function startQrDecodeLoop(videoEl) {
-  if (typeof jsQR === 'undefined') return;
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const hasNativeDetector = typeof window.BarcodeDetector !== 'undefined';
+  let detector = null;
+  if (hasNativeDetector) {
+    try { detector = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch (_) { detector = null; }
+  }
 
-  const tick = () => {
+  const tick = async () => {
     if (!window._activeMediaStream || !state.scannerModal) return;
-    if (videoEl && videoEl.readyState === videoEl.HAVE_ENOUGH_DATA && videoEl.videoWidth > 0) {
-      canvas.width = videoEl.videoWidth;
-      canvas.height = videoEl.videoHeight;
-      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const qr = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'dontInvert' });
-      if (qr && qr.data) {
-        const cleanCode = qr.data.trim().toUpperCase().replace(/^#/, '');
-        const list = state.scannerMode === 'IN' ? state.waitingQueue : state.parkedVehicles.filter(v => v.status === 'ACTIVE');
-        const matched = list.find(b => b.code.toUpperCase() === cleanCode);
-        if (matched) {
-          state.scannerTargetBooking = matched;
-          showToast(`QR Terbaca: #${matched.code} (${matched.plate})`);
-          handleScannerConfirm();
-          return;
+    if (!qrDecodeBusy && videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+      qrDecodeBusy = true;
+      try {
+        let decodedText = null;
+        if (detector) {
+          try {
+            const barcodes = await detector.detect(videoEl);
+            if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
+              decodedText = barcodes[0].rawValue;
+            }
+          } catch (_) { }
         }
-      }
+        if (!decodedText && typeof jsQR !== 'undefined') {
+          const scale = Math.min(1, 640 / videoEl.videoWidth);
+          canvas.width = Math.max(1, Math.round(videoEl.videoWidth * scale));
+          canvas.height = Math.max(1, Math.round(videoEl.videoHeight * scale));
+          ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const qr = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+          if (qr && qr.data) decodedText = qr.data;
+        }
+        if (decodedText) {
+          const handled = await processDecodedQrText(decodedText, true);
+          if (handled) {
+            qrDecodeBusy = false;
+            return;
+          }
+        }
+      } catch (_) { }
+      qrDecodeBusy = false;
     }
-    qrScanRafId = requestAnimationFrame(tick);
+    if (window._activeMediaStream && state.scannerModal) {
+      qrScanRafId = requestAnimationFrame(tick);
+    }
   };
   qrScanRafId = requestAnimationFrame(tick);
 }
 
-function togglePhysicalCamera() {
+async function startPhysicalCamera(silentOnFail = false) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    showToast('Kamera fisik memerlukan HTTPS/localhost. Anda tetap dapat memverifikasi lewat kode booking.');
+    state.cameraActive = false;
+    state.cameraError = 'Browser tidak mengizinkan kamera live di alamat ini. Gunakan Scan Foto QR atau input kode.';
+    if (!silentOnFail) showToast(state.cameraError, 'error');
+    const stEl = document.getElementById('scanner-cam-status');
+    if (stEl) stEl.textContent = state.cameraError;
     return;
   }
+  stopQrCameraStream();
+  try {
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: state.cameraFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+    } catch (_) {
+      // Fallback universal untuk webcam laptop/desktop yang tidak mengenal facingMode environment
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    }
+    if (!state.scannerModal) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+    window._activeMediaStream = stream;
+    state.cameraActive = true;
+    state.cameraError = null;
+    const vid = document.getElementById('scanner-video-element');
+    const ph = document.getElementById('scanner-hud-placeholder');
+    const badge = document.getElementById('scanner-cam-badge');
+    const btnCam = document.getElementById('btn-toggle-cam');
+    const btnSw = document.getElementById('btn-switch-cam');
+    if (vid) {
+      vid.srcObject = stream;
+      vid.classList.remove('hidden');
+      await vid.play().catch(() => { });
+      startQrDecodeLoop(vid);
+    }
+    if (ph) ph.classList.add('opacity-20');
+    if (badge) {
+      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/90 text-white text-[10px] font-bold shadow';
+      badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-white animate-ping"></span><span>Kamera Live Aktif • Arahkan ke QR</span>';
+    }
+    if (btnCam) btnCam.innerHTML = `${Icons.camera}<span>Matikan Kamera</span>`;
+    if (btnSw) btnSw.classList.remove('hidden');
+  } catch (err) {
+    state.cameraActive = false;
+    state.cameraError = 'Kamera tidak tersedia / izin ditolak. Gunakan Scan Foto QR atau kode booking.';
+    const stEl = document.getElementById('scanner-cam-status');
+    const badge = document.getElementById('scanner-cam-badge');
+    if (stEl) stEl.textContent = state.cameraError;
+    if (badge) {
+      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-800/90 text-amber-300 text-[9.5px] font-bold';
+      badge.innerHTML = '<span>Kamera Tidak Aktif</span>';
+    }
+    if (!silentOnFail) showToast(state.cameraError, 'error');
+  }
+}
+
+function togglePhysicalCamera() {
   if (window._activeMediaStream) {
     stopQrCameraStream();
     render();
     return;
   }
-  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
-    .then(stream => {
-      window._activeMediaStream = stream;
-      const vid = document.getElementById('scanner-video-element');
-      const ph = document.getElementById('scanner-hud-placeholder');
-      if (vid) {
-        vid.srcObject = stream;
-        vid.classList.remove('hidden');
-        vid.play().catch(() => {});
-        startQrDecodeLoop(vid);
+  startPhysicalCamera(false);
+}
+
+function switchCameraFacing() {
+  state.cameraFacing = state.cameraFacing === 'environment' ? 'user' : 'environment';
+  startPhysicalCamera(false);
+}
+
+function handleQrImageUpload(inputEl) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  if (typeof jsQR === 'undefined') {
+    showToast('Pustaka pemindai QR belum termuat.', 'error');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = async () => {
+      const canvas = document.createElement('canvas');
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const qr = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+      if (qr && qr.data) {
+        await processDecodedQrText(qr.data, false);
+      } else {
+        showScannerInlineError('QR Code tidak terdeteksi pada gambar tersebut. Pastikan foto QR jelas.');
       }
-      if (ph) ph.classList.add('opacity-30');
-      showToast('Kamera pemindai QR aktif! Arahkan ke E-Tiket Pengemudi.');
-    })
-    .catch(() => showToast('Izin kamera tidak tersedia. Gunakan verifikasi kode booking.', 'error'));
+      inputEl.value = '';
+    };
+    img.onerror = () => showToast('Gagal membaca file gambar QR.', 'error');
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function handleSwitchActiveSpot(spotId) {
+  if (state.isBusy) return;
+  state.isBusy = true;
+  try {
+    const res = await apiRequest('./api/attendant.php?action=set_active_spot', {
+      method: 'POST',
+      body: { spot_id: Number(spotId) }
+    });
+    state.switchSpotModal = false;
+    await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    showToast(res.message);
+    render();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.isBusy = false;
+  }
+}
+
+function renderSwitchSpotModal() {
+  if (!state.switchSpotModal || state.userRole !== 'ATTENDANT') return '';
+  const assignedList = state.allPartnerSpots.filter(s => s.isAssignedToMe);
+  const otherList = state.allPartnerSpots.filter(s => !s.isAssignedToMe);
+  const curId = state.activeSpot?.id || 0;
+
+  return `
+    <div class="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-md text-left shadow-2xl relative max-h-[90dvh] overflow-y-auto space-y-4">
+        <button type="button" onclick="state.switchSpotModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+        <div>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">Manajemen Pos &amp; Shift</span>
+          <h3 class="text-base font-bold text-slate-900 mt-1.5">Pilih Pos Jaga Aktif Hari Ini</h3>
+          <p class="text-[11px] text-slate-500 mt-0.5">Daftar Check-In/Out &amp; pemindai QR hanya menampilkan kendaraan di Pos Jaga yang Anda pilih.</p>
+        </div>
+
+        ${assignedList.length > 0 ? `
+          <div class="space-y-2">
+            <div class="text-[10px] font-bold uppercase tracking-wide text-emerald-700">Pos Tugas Tetap Anda (${assignedList.length})</div>
+            ${assignedList.map(sp => `
+              <button type="button" onclick="handleSwitchActiveSpot(${sp.id})" class="w-full p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${sp.id === curId ? 'bg-slate-900 text-white border-slate-900 shadow-sm' : 'bg-emerald-50/50 hover:bg-emerald-50 border-emerald-200 text-slate-800'}">
+                <div class="min-w-0">
+                  <div class="text-xs font-bold truncate">${escHtml(sp.name)}</div>
+                  <div class="text-[10px] ${sp.id === curId ? 'text-slate-300' : 'text-slate-500'} truncate mt-0.5">${escHtml(sp.address)}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <span class="px-2 py-0.5 rounded-lg text-[10px] font-bold ${sp.id === curId ? 'bg-emerald-500 text-white' : 'bg-white text-emerald-800 border border-emerald-200'}">${sp.id === curId ? 'Aktif' : `${sp.liveCount} tiket`}</span>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+        ` : `
+          <div class="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-[11px] text-amber-900 leading-relaxed">
+            <strong>Belum Ada Pos Tugas Tetap:</strong> Anda belum ditunjuk Pemilik Lahan tertentu. Anda tetap dapat memilih pos mitra di bawah ini untuk mengambil shift jaga hari ini.
+          </div>
+        `}
+
+        ${otherList.length > 0 ? `
+          <div class="space-y-2 pt-2 border-t border-slate-100">
+            <div class="text-[10px] font-bold uppercase tracking-wide text-slate-500">Rolling Shift / Bantu Pos Mitra Lain (${otherList.length})</div>
+            <p class="text-[10px] text-slate-400">Gunakan saat menggantikan rekan di kawasan lain. Upah 30% transaksi yang Anda proses tetap masuk ke akun Anda.</p>
+            <div class="space-y-1.5">
+              ${otherList.map(sp => `
+                <button type="button" onclick="handleSwitchActiveSpot(${sp.id})" class="w-full p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${sp.id === curId ? 'bg-slate-900 text-white border-slate-900 shadow-sm' : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'}">
+                  <div class="min-w-0">
+                    <div class="text-xs font-bold truncate">${escHtml(sp.name)}</div>
+                    <div class="text-[10px] ${sp.id === curId ? 'text-slate-300' : 'text-slate-500'} truncate mt-0.5">Jukir utama: ${escHtml(sp.jukirLabel || '-')}</div>
+                  </div>
+                  <span class="px-2 py-0.5 rounded-lg text-[10px] font-bold shrink-0 ${sp.id === curId ? 'bg-amber-400 text-slate-950' : 'bg-white text-slate-700 border border-slate-200'}">${sp.id === curId ? 'Shift Aktif' : `${sp.liveCount} tiket`}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
 }
 
 function renderAttendant() {
   const mob = isMobileView();
   const waiting = state.waitingQueue[0] || null;
   const activeOnly = state.parkedVehicles.filter(v => v.status === 'ACTIVE');
+  const attCode = state.currentUser?.attendant_code || 'JK-01';
+  const shiftTxt = state.currentUser?.shift_schedule || 'Shift Penuh (07:00–21:00)';
+  const pos = state.activeSpot;
 
   return `
-    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-attendant">
+    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-attendant">
       ${renderDesktopNavbar('ATTENDANT')}
 
-      <div class="${mob ? 'p-5 space-y-4' : 'max-w-6xl w-full mx-auto px-5 py-6'}">
+      <div class="${mob ? 'p-4 space-y-4' : 'max-w-6xl w-full mx-auto px-5 py-6'}">
         <div class="${mob ? 'space-y-4' : 'grid lg:grid-cols-12 gap-6 items-start'}">
           <!-- Left POS Controls -->
           <div class="${mob ? 'space-y-4' : 'lg:col-span-6 space-y-4'}">
             <div>
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-200/80 px-2 py-0.5 rounded">Operasional Lapangan &amp; QC</span>
+              <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">Operasional Lapangan • ID ${escHtml(attCode)}</span>
               <h1 class="text-2xl font-black text-slate-900 tracking-tight mt-1">Terminal Juru Parkir</h1>
-              <p class="text-xs text-slate-500">Petugas: ${state.currentUser.name} • Pos Garasi Suhat (#JK-04)</p>
+              <p class="text-xs text-slate-500">${escHtml(state.currentUser.name)} • ${escHtml(shiftTxt)}</p>
             </div>
 
-            <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex items-center justify-between">
+            <!-- Kartu Pos Jaga Aktif + Tombol Ganti Pos / Shift -->
+            ${pos ? `
+              <div class="bg-slate-900 text-white rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                    <span class="text-[10px] font-bold uppercase tracking-wider ${pos.isAssignedToMe ? 'text-emerald-400' : 'text-amber-300'}">${pos.isAssignedToMe ? 'Pos Tugas Tetap Aktif' : 'Shift Pengganti (Rolling)'}</span>
+                  </div>
+                  <div class="text-sm font-black mt-0.5 truncate">${escHtml(pos.name)}</div>
+                  <div class="text-[10.5px] text-slate-300 truncate">${escHtml(pos.address)}</div>
+                </div>
+                <button type="button" onclick="state.switchSpotModal = true; render();" class="px-3 py-2 bg-white/15 hover:bg-white/25 text-white border border-white/20 rounded-xl text-[11px] font-bold cursor-pointer shrink-0 transition">
+                  Ganti Pos
+                </button>
+              </div>
+            ` : `
+              <div class="bg-amber-50 border border-amber-300 rounded-2xl p-4 space-y-2.5">
+                <div>
+                  <span class="text-[10px] font-bold uppercase text-amber-800">Belum Ada Pos Jaga Aktif</span>
+                  <h2 class="text-sm font-black text-slate-900 mt-0.5">Pilih Lokasi Shift Jaga Anda</h2>
+                  <p class="text-[11px] text-amber-900 leading-relaxed mt-0.5">Akun Anda (${escHtml(attCode)}) belum terhubung ke pos tugas tetap. Pilih Pos Jaga shift hari ini untuk mulai memindai QR, atau tunggu Pemilik Lahan menunjuk Anda di menu Kelola Garasi.</p>
+                </div>
+                <button type="button" onclick="state.switchSpotModal = true; render();" class="h-10 w-full bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-bold cursor-pointer">
+                  Pilih Pos Jaga Shift Sekarang →
+                </button>
+              </div>
+            `}
+
+            <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex items-center justify-between gap-3">
               <div>
-                <span class="text-[10px] font-semibold uppercase text-slate-400">Akumulasi Upah Jukir (30% Utuh)</span>
-                <div class="text-xl font-black text-slate-900 mt-0.5">${formatIDR(state.attendantEarningsToday)}</div>
+                <span class="text-[10px] font-semibold uppercase text-slate-400">Saldo Upah Jukir (30% Utuh)</span>
+                <div class="text-xl font-black text-slate-900 mt-0.5">${formatIDR(state.walletBalance)}</div>
                 <div class="text-[10px] text-slate-500">${state.totalVehiclesManagedToday} Kendaraan Dilayani</div>
               </div>
-              <span class="px-2.5 py-1 bg-emerald-50 text-emerald-800 font-semibold text-xs rounded-xl border border-emerald-200">Pos Aktif</span>
+              <button onclick="state.withdrawModal = true; render();" class="h-10 px-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer shrink-0 shadow-xs">
+                Tarik Upah →
+              </button>
             </div>
 
-            ${waiting ? `
+            ${pos ? (waiting ? `
               <div class="p-3.5 bg-amber-50 rounded-2xl border border-amber-200 flex items-center justify-between gap-2">
-                <div>
-                  <span class="text-[10px] font-bold text-amber-800 uppercase tracking-wide">Antrean Check-In (${state.waitingQueue.length}):</span>
-                  <div class="font-bold text-xs text-slate-900 mt-0.5">${waiting.plate} • #${waiting.code}</div>
-                  <div class="text-[11px] text-amber-700">${waiting.spotName} • ${waiting.slot}</div>
+                <div class="min-w-0">
+                  <span class="text-[10px] font-bold text-amber-800 uppercase tracking-wide">Antrean Check-In di ${escHtml(pos.shortName)} (${state.waitingQueue.length}):</span>
+                  <div class="font-bold text-xs text-slate-900 mt-0.5 truncate">${escHtml(waiting.plate)} • #${escHtml(waiting.code)}</div>
+                  <div class="text-[11px] text-amber-700 truncate">${escHtml(waiting.type)} • ${escHtml(waiting.slot)}</div>
                 </div>
                 <button onclick="openScanner('IN', state.waitingQueue[0]);" class="px-3.5 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer shrink-0">Scan Masuk</button>
               </div>
             ` : `
               <div class="p-3.5 bg-slate-100 rounded-2xl border border-slate-200 text-xs text-slate-500">
-                Belum ada antrean kedatangan baru (otomatis diperbarui tiap 8 detik).
+                Belum ada antrean kedatangan baru di <strong>${escHtml(pos.shortName)}</strong> (diperbarui otomatis).
               </div>
-            `}
+            `) : ''}
 
-            <div class="space-y-3">
-              <button onclick="openScanner('IN');" class="w-full bg-slate-900 hover:bg-black active:scale-[0.99] text-white h-24 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-md transition text-center cursor-pointer">
-                <div class="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center text-white">${Icons.scan}</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+              <button onclick="openScanner('IN');" class="w-full ${pos ? 'bg-slate-900 hover:bg-black text-white' : 'bg-slate-200 text-slate-500'} active:scale-[0.99] h-24 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-md transition text-center cursor-pointer px-3">
+                <div class="w-9 h-9 rounded-xl ${pos ? 'bg-white/10 text-white' : 'bg-slate-300 text-slate-500'} flex items-center justify-center">${Icons.scan}</div>
                 <div class="text-sm font-bold">1. SCAN MASUK (Check-In)</div>
-                <div class="text-[11px] text-slate-400">Validasi QR / kode booking &amp; mulai argometer server</div>
+                <div class="text-[11px] ${pos ? 'text-slate-400' : 'text-slate-500'}">${pos ? `Validasi QR khusus ${escHtml(pos.shortName)}` : 'Pilih Pos Jaga terlebih dahulu'}</div>
               </button>
-              <button onclick="openScanner('OUT');" class="w-full bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-900 border border-slate-200 h-24 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xs transition text-center cursor-pointer">
+              <button onclick="openScanner('OUT');" class="w-full bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-900 border border-slate-200 h-24 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xs transition text-center cursor-pointer px-3">
                 <div class="w-9 h-9 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700">${Icons.clock}</div>
                 <div class="text-sm font-bold">2. SCAN KELUAR (Check-Out)</div>
-                <div class="text-[11px] text-slate-500">Hitung durasi server, bagi hasil 40:30:30 &amp; lepas slot</div>
+                <div class="text-[11px] text-slate-500">${pos ? 'Hitung durasi server &amp; bagi hasil 40:30:30' : 'Pilih Pos Jaga terlebih dahulu'}</div>
               </button>
             </div>
           </div>
 
-          <!-- Right Column (Desktop): Active Vehicles List -->
-          ${!mob ? `
-            <div class="lg:col-span-6 bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs space-y-3">
-              <div class="flex justify-between items-center">
-                <h2 class="text-xs font-bold text-slate-800 uppercase tracking-wide">Kendaraan Aktif di Lapangan (${activeOnly.length})</h2>
-                <button onclick="refreshAllData().then(() => { render(); showToast('Data lapangan disegarkan.'); })" class="text-xs font-semibold text-emerald-600 hover:underline cursor-pointer">Segarkan</button>
-              </div>
-              ${state.parkedVehicles.length === 0 ? `<div class="p-6 text-center text-xs text-slate-400">Belum ada kendaraan di pos.</div>` : state.parkedVehicles.map((v, i) => `
-                <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2">
-                  <div>
-                    <div class="font-mono font-bold text-slate-900 text-sm">${v.plate} <span class="text-[10px] font-normal text-slate-400">#${v.code}</span></div>
-                    <div class="text-[11px] text-slate-500">${v.type} • ${v.slot} • ${v.spotName}</div>
+          <!-- Active Vehicles List (Isolated strictly to Active Pos!) -->
+          <div class="${mob ? '' : 'lg:col-span-6'} bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/80 shadow-xs space-y-3">
+            <div class="flex justify-between items-center gap-2">
+              <h2 class="text-xs font-bold text-slate-800 uppercase tracking-wide truncate">${pos ? escHtml(pos.shortName) : 'Kendaraan Pos'} (${activeOnly.length} Aktif • ${state.waitingQueue.length} Antre)</h2>
+              <button onclick="refreshAllData().then(() => { render(); showToast('Data pos disegarkan.'); })" class="text-xs font-semibold text-emerald-600 hover:underline cursor-pointer shrink-0">Segarkan</button>
+            </div>
+            ${!pos ? `<div class="p-6 text-center text-xs text-slate-400">Pilih Pos Jaga aktif untuk melihat antrean &amp; kendaraan di lokasi tersebut.</div>` : (state.parkedVehicles.length === 0 ? `<div class="p-6 text-center text-xs text-slate-400">Belum ada kendaraan aktif maupun antrean di <strong>${escHtml(pos.shortName)}</strong> saat ini.</div>` : state.parkedVehicles.map((v, i) => {
+    const isOver = v.status === 'ACTIVE' && (v.elapsedSec || 0) > 10800;
+    return `
+                <div class="p-3.5 rounded-2xl ${isOver ? 'bg-amber-50/70 border-amber-300' : 'bg-slate-50 border-slate-200/80'} border flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="font-mono font-bold text-slate-900 text-sm">${escHtml(v.plate)}</span>
+                      <span class="text-[10px] font-mono text-slate-400">#${escHtml(v.code)}</span>
+                      ${v.usedRuangPass ? `<span class="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[9px] font-bold rounded">RuangPass</span>` : ''}
+                      ${isOver ? `<span class="px-1.5 py-0.5 bg-amber-200 text-amber-950 text-[9px] font-bold rounded">Overstay</span>` : ''}
+                    </div>
+                    <div class="text-[11px] text-slate-500 truncate mt-0.5">${escHtml(v.type)} • ${escHtml(v.slot)} • ${escHtml(v.driverName || '')}</div>
                   </div>
-                  <div class="flex items-center gap-3">
-                    <div id="veh-timer-${v.id}" class="text-xs font-mono font-bold ${v.status === 'ACTIVE' ? 'text-emerald-600' : 'text-amber-600'}">${v.status === 'ACTIVE' ? formatDuration(v.elapsedSec) : 'Menunggu'}</div>
-                    <button onclick="openScanner('${v.status === 'ACTIVE' ? 'OUT' : 'IN'}', state.parkedVehicles[${i}])" class="px-3 py-1.5 ${v.status === 'ACTIVE' ? 'bg-amber-500 text-slate-950' : 'bg-slate-900 text-white'} text-[11px] font-bold rounded-xl cursor-pointer">
+                  <div class="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 sm:gap-2.5 shrink-0">
+                    <div id="veh-timer-${v.id}" class="text-xs font-mono font-bold ${isOver ? 'text-amber-700' : (v.status === 'ACTIVE' ? 'text-emerald-600' : 'text-amber-600')}">${v.status === 'ACTIVE' ? formatDuration(v.elapsedSec) : 'Menunggu'}</div>
+                    <button onclick="openScanner('${v.status === 'ACTIVE' ? 'OUT' : 'IN'}', state.parkedVehicles[${i}])" class="px-3 py-1.5 ${v.status === 'ACTIVE' ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-slate-900 hover:bg-black text-white'} text-[11px] font-bold rounded-xl cursor-pointer">
                       ${v.status === 'ACTIVE' ? 'Check-Out' : 'Check-In'}
                     </button>
                   </div>
                 </div>
-              `).join('')}
-            </div>
-          ` : ''}
+              `;
+  }).join(''))}
+          </div>
         </div>
       </div>
 
       ${renderBottomNav('ATTENDANT')}
       ${renderScannerModal()}
       ${renderOverstayModal()}
+      ${renderWithdrawModal()}
     </div>
   `;
 }
 
 function renderAttendantLogs() {
   const mob = isMobileView();
+  const pos = state.activeSpot;
   return `
-    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-attendant-logs">
+    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-attendant-logs">
       ${renderDesktopNavbar('ATTENDANT_LOGS')}
       ${mob ? `
         <div class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3 flex items-center justify-between">
           <button onclick="setScreen('ATTENDANT')" class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer">${Icons.arrowLeft}</button>
-          <h2 class="font-bold text-slate-900 text-sm">Log Kendaraan Lapangan</h2>
-          <div class="w-10"></div>
+          <h2 class="font-bold text-slate-900 text-sm">Log Kendaraan Pos</h2>
+          <button onclick="state.switchSpotModal = true; render();" class="px-2.5 h-8 rounded-lg bg-slate-100 text-[10px] font-bold text-slate-700 cursor-pointer">Ganti Pos</button>
         </div>
       ` : ''}
 
       <div class="${mob ? 'p-4 space-y-3' : 'max-w-5xl w-full mx-auto px-5 py-6 space-y-4'}">
-        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex items-center justify-between">
-          <div>
-            <span class="text-[10px] font-semibold text-slate-400 uppercase">Monitoring Slot Lapangan</span>
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <span class="text-[10px] font-semibold text-slate-400 uppercase">Pos Jaga Aktif: ${pos ? escHtml(pos.shortName) : 'Belum Dipilih'}</span>
             <div class="text-xl font-bold text-slate-900 mt-0.5">${state.parkedVehicles.length} Kendaraan Terdata</div>
           </div>
-          <span class="px-2.5 py-1 bg-emerald-50 text-emerald-800 font-semibold text-xs rounded-xl border border-emerald-200">Live db_parkir</span>
+          <button type="button" onclick="state.switchSpotModal = true; render();" class="px-3 py-1.5 bg-slate-900 hover:bg-black text-white font-semibold text-xs rounded-xl cursor-pointer shrink-0">Ganti Pos / Shift</button>
         </div>
 
         <div class="${mob ? 'space-y-2' : 'grid md:grid-cols-2 gap-3'}">
-          ${state.parkedVehicles.length === 0 ? `<div class="bg-white p-6 rounded-2xl border border-slate-200/80 text-center text-xs text-slate-400 md:col-span-2">Belum ada kendaraan aktif maupun antrean di pos saat ini.</div>` : state.parkedVehicles.map((v, i) => `
-            <div class="bg-white p-4 rounded-2xl shadow-xs border border-slate-200/80 flex items-center justify-between">
-              <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-xs">#0${i + 1}</div>
-                <div>
-                  <div class="font-mono font-bold text-slate-900 text-sm">${v.plate}</div>
-                  <div class="text-[11px] text-slate-500">${v.type} • ${v.slot} (#${v.code})</div>
+          ${state.parkedVehicles.length === 0 ? `<div class="bg-white p-6 rounded-2xl border border-slate-200/80 text-center text-xs text-slate-400 md:col-span-2">Belum ada kendaraan aktif maupun antrean di pos ini saat ini.</div>` : state.parkedVehicles.map((v, i) => `
+            <div class="bg-white p-4 rounded-2xl shadow-xs border border-slate-200/80 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-xs shrink-0">#0${i + 1}</div>
+                <div class="min-w-0">
+                  <div class="font-mono font-bold text-slate-900 text-sm truncate">${escHtml(v.plate)}</div>
+                  <div class="text-[11px] text-slate-500 truncate">${escHtml(v.type)} • ${escHtml(v.slot)} (#${escHtml(v.code)})</div>
+                  <div class="text-[10px] text-slate-400 truncate">${escHtml(v.spotName)}</div>
                 </div>
               </div>
-              <div class="text-right space-y-1">
+              <div class="text-right space-y-1 shrink-0">
                 <div id="veh-timer-${v.id}" class="text-xs font-mono font-bold ${v.status === 'ACTIVE' ? 'text-emerald-600' : 'text-amber-600'}">${v.status === 'ACTIVE' ? formatDuration(v.elapsedSec) : 'Menunggu Scan'}</div>
                 <button onclick="openScanner('${v.status === 'ACTIVE' ? 'OUT' : 'IN'}', state.parkedVehicles[${i}])" class="px-2.5 py-1 bg-slate-900 text-white text-[10px] font-bold rounded-lg cursor-pointer">${v.status === 'ACTIVE' ? 'Check-Out' : 'Check-In'}</button>
               </div>
@@ -2519,26 +3483,56 @@ function renderAttendantLogs() {
       ${renderBottomNav('ATTENDANT_LOGS')}
       ${renderScannerModal()}
       ${renderOverstayModal()}
+      ${renderWithdrawModal()}
     </div>
   `;
 }
 
 // ==========================================
-// PROFILE, EDIT PROFILE & WALLET LEDGER (NO ROLE SWITCHER!)
+// PROFILE, EDIT PROFILE, CHANGE PASSWORD & WALLET LEDGER
 // ==========================================
+function maskNikDisplay(nik) {
+  if (!nik || nik.length < 10) return nik || '-';
+  return nik.slice(0, 6) + '******' + nik.slice(-4);
+}
+
 async function handleProfileUpdate(e) {
   e.preventDefault();
-  const name = (document.getElementById('prof-name')?.value || '').trim();
-  const default_plate = (document.getElementById('prof-plate')?.value || '').trim();
-  const bank_info = (document.getElementById('prof-bank')?.value || '').trim();
-  const new_pin = (document.getElementById('prof-pin')?.value || '').trim();
+  const body = {
+    name: (document.getElementById('prof-name')?.value || '').trim(),
+    email: (document.getElementById('prof-email')?.value || '').trim(),
+    address: (document.getElementById('prof-address')?.value || '').trim(),
+    default_vehicle_type: (document.getElementById('prof-veh-type')?.value || state.currentUser?.default_vehicle_type || 'MOTOR'),
+    default_plate: (document.getElementById('prof-plate')?.value || '').trim(),
+    vehicle_model: (document.getElementById('prof-veh-model')?.value || '').trim(),
+    nik_ktp: (document.getElementById('prof-nik')?.value || '').trim(),
+    shift_schedule: (document.getElementById('prof-shift')?.value || '').trim(),
+    bank_info: (document.getElementById('prof-bank')?.value || '').trim()
+  };
   try {
-    const res = await apiRequest('./api/auth.php?action=update_profile', {
-      method: 'POST',
-      body: { name, default_plate, bank_info, new_pin }
-    });
+    const res = await apiRequest('./api/auth.php?action=update_profile', { method: 'POST', body });
     state.editProfileModal = false;
     applyAuthPayload(res);
+    showToast(res.message);
+    render();
+  } catch (err) { showToast(err.message, 'error'); }
+}
+
+async function handleChangePasswordSubmit(e) {
+  e.preventDefault();
+  const current_password = document.getElementById('cp-current')?.value || '';
+  const new_password = document.getElementById('cp-new')?.value || '';
+  const confirm_password = document.getElementById('cp-confirm')?.value || '';
+  if (new_password !== confirm_password) {
+    showToast('Konfirmasi kata sandi baru tidak cocok.', 'error');
+    return;
+  }
+  try {
+    const res = await apiRequest('./api/auth.php?action=change_password', {
+      method: 'POST',
+      body: { current_password, new_password, confirm_password }
+    });
+    state.changePasswordModal = false;
     showToast(res.message);
     render();
   } catch (err) { showToast(err.message, 'error'); }
@@ -2548,16 +3542,64 @@ function renderEditProfileModal() {
   if (!state.editProfileModal || !state.currentUser) return '';
   const u = state.currentUser;
   return `
-    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative">
-        <button onclick="state.editProfileModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
-        <h3 class="text-base font-bold text-slate-900">Edit Profil &amp; Keamanan</h3>
+    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-md text-left shadow-2xl relative max-h-[90dvh] overflow-y-auto">
+        <button type="button" onclick="state.editProfileModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+        <h3 class="text-base font-bold text-slate-900">Edit Data Profil Akun</h3>
+        <p class="text-[11px] text-slate-500 mt-0.5">Perubahan langsung tersimpan ke akun Anda.</p>
         <form onsubmit="handleProfileUpdate(event)" class="space-y-3 mt-4 text-xs">
-          <div><label class="block font-semibold text-slate-700 mb-1">Nama Lengkap</label><input id="prof-name" type="text" required value="${u.name}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
-          ${u.role === 'DRIVER' ? `<div><label class="block font-semibold text-slate-700 mb-1">Plat Nomor Default</label><input id="prof-plate" type="text" value="${u.default_plate || ''}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold uppercase"></div>` : ''}
-          ${u.role !== 'DRIVER' ? `<div><label class="block font-semibold text-slate-700 mb-1">Rekening Bank / E-Wallet Pencairan</label><input id="prof-bank" type="text" value="${u.bank_info || ''}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>` : ''}
-          <div><label class="block font-semibold text-slate-700 mb-1">Ganti PIN / Kata Sandi (Opsional, min. 6)</label><input id="prof-pin" type="password" placeholder="Kosongkan jika tidak ingin mengganti" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200"></div>
-          <button type="submit" class="h-11 w-full bg-slate-900 hover:bg-black text-white font-bold rounded-xl cursor-pointer">Simpan Perubahan</button>
+          <div><label class="block font-semibold text-slate-700 mb-1">Nama Lengkap *</label><input id="prof-name" type="text" required value="${escHtml(u.name)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          <div><label class="block font-semibold text-slate-700 mb-1">Email Aktif *</label><input id="prof-email" type="email" required value="${escHtml(u.email)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          <div><label class="block font-semibold text-slate-700 mb-1">Alamat Domisili</label><input id="prof-address" type="text" value="${escHtml(u.address || '')}" placeholder="Alamat lengkap di Malang" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          ${u.role === 'DRIVER' ? `
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Kendaraan Utama</label>
+                <select id="prof-veh-type" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium">
+                  <option value="MOTOR" ${u.default_vehicle_type === 'MOTOR' ? 'selected' : ''}>Sepeda Motor</option>
+                  <option value="MOBIL" ${u.default_vehicle_type === 'MOBIL' ? 'selected' : ''}>Mobil</option>
+                </select>
+              </div>
+              <div><label class="block font-semibold text-slate-700 mb-1">Pelat Nomor</label><input id="prof-plate" type="text" value="${escHtml(u.default_plate || '')}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold uppercase"></div>
+            </div>
+            <div><label class="block font-semibold text-slate-700 mb-1">Merk / Tipe Kendaraan</label><input id="prof-veh-model" type="text" value="${escHtml(u.vehicle_model || '')}" placeholder="Contoh: Honda Vario 160 / Toyota Avanza" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          ` : `
+            <div><label class="block font-semibold text-slate-700 mb-1">NIK KTP (16 Digit)</label><input id="prof-nik" type="text" maxlength="16" inputmode="numeric" value="${escHtml(u.nik_ktp || '')}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-mono font-semibold"></div>
+            ${u.role === 'ATTENDANT' ? `
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">Jadwal Shift Tugas</label>
+                <select id="prof-shift" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium">
+                  ${['Shift Penuh (07:00–21:00)', 'Shift Pagi (07:00–14:00)', 'Shift Siang (14:00–21:00)'].map(sh => `<option value="${sh}" ${u.shift_schedule === sh ? 'selected' : ''}>${sh}</option>`).join('')}
+                </select>
+              </div>
+            ` : ''}
+            <div><label class="block font-semibold text-slate-700 mb-1">Rekening Bank / E-Wallet Pencairan</label><input id="prof-bank" type="text" value="${escHtml(u.bank_info || '')}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          `}
+          <button type="submit" class="h-11 w-full bg-slate-900 hover:bg-black text-white font-bold rounded-xl cursor-pointer">Simpan Perubahan Profil</button>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function renderChangePasswordModal() {
+  if (!state.changePasswordModal) return '';
+  return `
+    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative">
+        <button type="button" onclick="state.changePasswordModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+        <div class="flex items-center gap-2.5 mb-3">
+          <div class="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">${Icons.key}</div>
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">Ubah Kata Sandi</h3>
+            <p class="text-[10px] text-slate-500">Enkripsi bcrypt keamanan akun</p>
+          </div>
+        </div>
+        <form onsubmit="handleChangePasswordSubmit(event)" class="space-y-3 text-xs">
+          <div><label class="block font-semibold text-slate-700 mb-1">Kata Sandi Saat Ini *</label><input id="cp-current" type="password" required placeholder="Masukkan sandi lama" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200"></div>
+          <div><label class="block font-semibold text-slate-700 mb-1">Kata Sandi Baru (min. 6) *</label><input id="cp-new" type="password" required minlength="6" placeholder="Min. 6 karakter" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200"></div>
+          <div><label class="block font-semibold text-slate-700 mb-1">Konfirmasi Sandi Baru *</label><input id="cp-confirm" type="password" required minlength="6" placeholder="Ulangi sandi baru" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200"></div>
+          <button type="submit" class="h-11 w-full bg-slate-900 hover:bg-black text-white font-bold rounded-xl cursor-pointer">Perbarui Kata Sandi</button>
         </form>
       </div>
     </div>
@@ -2568,15 +3610,16 @@ function renderProfile() {
   const mob = isMobileView();
   const u = state.currentUser;
   if (!u) return '';
-  const roleLabel = u.role === 'DRIVER' ? 'Pengemudi (Driver)' : (u.role === 'LANDOWNER' ? 'Mitra Pemilik Lahan' : 'Mitra Juru Parkir');
+  const roleLabel = u.role === 'DRIVER' ? 'Pengemudi (Driver)' : (u.role === 'LANDOWNER' ? 'Mitra Pemilik Lahan (40%)' : 'Mitra Juru Parkir (30%)');
+  const canWithdraw = u.role === 'LANDOWNER' || u.role === 'ATTENDANT';
 
   return `
-    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : ''}" id="screen-profile">
+    <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-28' : (mob ? 'pb-24' : '')}" id="screen-profile">
       ${renderDesktopNavbar('PROFILE')}
       ${mob ? `
         <div class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3 flex items-center justify-between">
           <button onclick="setScreen(state.userRole === 'DRIVER' ? 'HOME' : (state.userRole === 'LANDOWNER' ? 'LANDOWNER' : 'ATTENDANT'))" class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer">${Icons.arrowLeft}</button>
-          <h2 class="font-bold text-slate-900 text-sm">Profil Akun</h2>
+          <h2 class="font-bold text-slate-900 text-sm">Profil &amp; Akun</h2>
           <button onclick="state.editProfileModal = true; render();" class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer">${Icons.edit}</button>
         </div>
       ` : ''}
@@ -2587,25 +3630,39 @@ function renderProfile() {
             <div class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 space-y-3">
               <div class="flex items-center justify-between gap-3">
                 <div class="flex items-center gap-3.5 min-w-0">
-                  <div class="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm shrink-0">${u.avatar_text || 'RP'}</div>
+                  <div class="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm shrink-0">${escHtml(u.avatar_text || 'RP')}</div>
                   <div class="min-w-0">
-                    <h3 class="font-bold text-slate-900 text-sm truncate">${u.name}</h3>
-                    <p class="text-[11px] text-slate-500 truncate">${u.phone} • ${u.email}</p>
+                    <div class="flex items-center gap-1.5">
+                      <h3 class="font-bold text-slate-900 text-sm truncate">${escHtml(u.name)}</h3>
+                      ${u.is_verified ? `<span class="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold shrink-0">✓ Terverifikasi</span>` : ''}
+                    </div>
+                    <p class="text-[11px] text-slate-500 truncate">${escHtml(u.phone)} • ${escHtml(u.email)}</p>
                     <span class="inline-block mt-1 px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded text-[10px] font-bold">${roleLabel}</span>
                   </div>
                 </div>
                 <button onclick="state.editProfileModal = true; render();" class="p-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-700 cursor-pointer shrink-0" title="Edit Profil">${Icons.edit}</button>
               </div>
-              ${u.default_plate ? `<div class="text-xs text-slate-600 pt-2 border-t border-slate-100">Plat Utama: <strong class="font-mono text-slate-900">${u.default_plate}</strong></div>` : ''}
-              ${u.bank_info ? `<div class="text-xs text-slate-600 pt-2 border-t border-slate-100">Rekening Pencairan: <strong class="text-slate-900">${u.bank_info}</strong></div>` : ''}
+              <div class="pt-2.5 border-t border-slate-100 space-y-1.5 text-xs text-slate-600">
+                ${u.address ? `<div class="flex justify-between gap-2"><span class="text-slate-400 shrink-0">Alamat:</span><span class="font-medium text-slate-800 text-right">${escHtml(u.address)}</span></div>` : ''}
+                ${u.role === 'DRIVER' ? `
+                  <div class="flex justify-between gap-2"><span class="text-slate-400">Kendaraan:</span><span class="font-semibold text-slate-900">${escHtml(u.vehicle_model || u.default_vehicle_type || 'Sepeda Motor')}</span></div>
+                  <div class="flex justify-between gap-2"><span class="text-slate-400">Pelat Utama:</span><span class="font-mono font-bold text-slate-900">${escHtml(u.default_plate || '-')}</span></div>
+                ` : ''}
+                ${u.nik_ktp ? `<div class="flex justify-between gap-2"><span class="text-slate-400">NIK KTP:</span><span class="font-mono font-semibold text-slate-800">${escHtml(maskNikDisplay(u.nik_ktp))}</span></div>` : ''}
+                ${u.attendant_code ? `<div class="flex justify-between gap-2"><span class="text-slate-400">ID Petugas:</span><span class="font-mono font-bold text-emerald-700">${escHtml(u.attendant_code)}</span></div>` : ''}
+                ${u.shift_schedule ? `<div class="flex justify-between gap-2"><span class="text-slate-400">Jadwal Shift:</span><span class="font-medium text-slate-800 text-right">${escHtml(u.shift_schedule)}</span></div>` : ''}
+                ${u.bank_info ? `<div class="flex justify-between gap-2"><span class="text-slate-400 shrink-0">Rekening:</span><span class="font-semibold text-slate-900 text-right">${escHtml(u.bank_info)}</span></div>` : ''}
+              </div>
             </div>
 
-            <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/80 flex justify-between items-center">
+            <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/80 flex justify-between items-center gap-2">
               <div>
-                <span class="text-[10px] text-slate-400 font-semibold uppercase">${u.role === 'DRIVER' ? 'Saldo Dompet RuangPay' : (u.role === 'LANDOWNER' ? 'Saldo Bagi Hasil Pemilik' : 'Akumulasi Upah Jukir')}</span>
+                <span class="text-[10px] text-slate-400 font-semibold uppercase">${u.role === 'DRIVER' ? 'Saldo Dompet RuangPay' : (u.role === 'LANDOWNER' ? 'Saldo Bagi Hasil Pemilik (40%)' : 'Saldo Upah Juru Parkir (30%)')}</span>
                 <div class="text-lg font-black text-slate-900">${formatIDR(state.walletBalance)}</div>
               </div>
-              ${u.role === 'DRIVER' ? `<button onclick="state.topUpModal = true; render();" class="h-9 px-3 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-semibold cursor-pointer flex items-center gap-1">${Icons.plus}<span>Top Up</span></button>` : (u.role === 'LANDOWNER' ? `<button onclick="state.withdrawModal = true; render();" class="h-9 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold cursor-pointer">Tarik Dana</button>` : '')}
+              ${u.role === 'DRIVER'
+      ? `<button onclick="state.topUpModal = true; render();" class="h-9 px-3 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-semibold cursor-pointer flex items-center gap-1 shrink-0">${Icons.plus}<span>Top Up</span></button>`
+      : (canWithdraw ? `<button onclick="state.withdrawModal = true; render();" class="h-9 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold cursor-pointer shrink-0">Tarik Dana</button>` : '')}
             </div>
 
             ${u.role === 'DRIVER' ? `
@@ -2621,13 +3678,22 @@ function renderProfile() {
               </div>
             ` : ''}
 
+            <div class="grid grid-cols-2 gap-2">
+              <button onclick="state.editProfileModal = true; render();" class="h-11 bg-white hover:bg-slate-50 rounded-2xl px-3 shadow-xs border border-slate-200/80 flex items-center justify-center gap-1.5 text-xs font-bold text-slate-800 cursor-pointer">
+                <span>${Icons.edit}</span><span>Edit Profil</span>
+              </button>
+              <button onclick="state.changePasswordModal = true; render();" class="h-11 bg-white hover:bg-slate-50 rounded-2xl px-3 shadow-xs border border-slate-200/80 flex items-center justify-center gap-1.5 text-xs font-bold text-slate-800 cursor-pointer">
+                <span>${Icons.key}</span><span>Ubah Sandi</span>
+              </button>
+            </div>
+
             <button onclick="state.faqModal = true; render();" class="w-full h-12 bg-white hover:bg-slate-50 rounded-2xl px-4 shadow-xs border border-slate-200/80 flex items-center justify-between text-left cursor-pointer">
               <div class="flex items-center gap-2.5"><span class="text-slate-600">${Icons.helpCircle}</span><span class="text-xs font-bold text-slate-900">Pusat Bantuan &amp; Ketentuan Tarif</span></div>
               <span>${Icons.chevronRight}</span>
             </button>
 
             <button onclick="handleResetDatabase()" class="w-full h-11 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition">
-              <span>${Icons.refresh}</span><span>Reset Database (db_parkir) ke Data Awal</span>
+              <span>${Icons.refresh}</span><span>Reset Data ke Kondisi Awal</span>
             </button>
 
             <button onclick="handleLogout()" class="w-full h-12 bg-white hover:bg-rose-50 border border-rose-200 text-rose-600 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer">
@@ -2635,23 +3701,43 @@ function renderProfile() {
             </button>
           </div>
 
-          <!-- Right Column: Wallet Transactions Audit Trail -->
-          <div class="${mob ? '' : 'lg:col-span-7'} bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 space-y-3">
-            <div class="flex justify-between items-center">
-              <span class="text-xs font-bold uppercase tracking-wide text-slate-700">Riwayat Mutasi Keuangan</span>
-              <span class="text-[10px] text-emerald-600 font-semibold">${state.walletLogs.length} Transaksi</span>
-            </div>
-            ${state.walletLogs.length === 0 ? `<div class="text-xs text-slate-400 py-4 text-center">Belum ada catatan mutasi keuangan.</div>` : state.walletLogs.map(tx => `
-              <div class="flex justify-between items-start text-xs py-2 border-b border-slate-100 last:border-0 gap-3">
-                <div class="min-w-0">
-                  <div class="font-semibold text-slate-800">${tx.description}</div>
-                  <div class="text-[10px] text-slate-400 mt-0.5">${tx.created_at} • Saldo akhir: ${formatIDR(Number(tx.balance_after))}</div>
+          <!-- Right Column: Wallet Transactions & Withdrawals -->
+          <div class="${mob ? 'space-y-4' : 'lg:col-span-7 space-y-4'}">
+            ${canWithdraw && state.withdrawals.length > 0 ? `
+              <div class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 space-y-2.5">
+                <div class="flex justify-between items-center">
+                  <span class="text-xs font-bold uppercase tracking-wide text-slate-700">Riwayat Pencairan Dana</span>
+                  <span class="text-[10px] text-emerald-700 font-semibold">${state.withdrawals.length} Penarikan</span>
                 </div>
-                <span class="font-mono font-bold shrink-0 ${Number(tx.amount) >= 0 ? 'text-emerald-600' : 'text-rose-600'}">
-                  ${Number(tx.amount) >= 0 ? '+' : ''}${formatIDR(Number(tx.amount))}
-                </span>
+                ${state.withdrawals.map(w => `
+                  <div class="flex justify-between items-center text-xs py-2 border-b border-slate-100 last:border-0 gap-2">
+                    <div class="min-w-0">
+                      <div class="font-semibold text-slate-800 truncate">${escHtml(w.bank_account)}</div>
+                      <div class="text-[10px] text-slate-400">${escHtml(w.created_at)} • <span class="text-emerald-700 font-semibold">${escHtml(w.status)}</span></div>
+                    </div>
+                    <span class="font-mono font-bold text-slate-900 shrink-0">${formatIDR(Number(w.amount))}</span>
+                  </div>
+                `).join('')}
               </div>
-            `).join('')}
+            ` : ''}
+
+            <div class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 space-y-3">
+              <div class="flex justify-between items-center">
+                <span class="text-xs font-bold uppercase tracking-wide text-slate-700">Riwayat Mutasi Keuangan</span>
+                <span class="text-[10px] text-emerald-600 font-semibold">${state.walletLogs.length} Transaksi</span>
+              </div>
+              ${state.walletLogs.length === 0 ? `<div class="text-xs text-slate-400 py-4 text-center">Belum ada catatan mutasi keuangan.</div>` : state.walletLogs.map(tx => `
+                <div class="flex justify-between items-start text-xs py-2 border-b border-slate-100 last:border-0 gap-3">
+                  <div class="min-w-0">
+                    <div class="font-semibold text-slate-800">${escHtml(tx.description)}</div>
+                    <div class="text-[10px] text-slate-400 mt-0.5">${escHtml(tx.created_at)} • Saldo akhir: ${formatIDR(Number(tx.balance_after))}</div>
+                  </div>
+                  <span class="font-mono font-bold shrink-0 ${Number(tx.amount) >= 0 ? 'text-emerald-600' : 'text-rose-600'}">
+                    ${Number(tx.amount) >= 0 ? '+' : ''}${formatIDR(Number(tx.amount))}
+                  </span>
+                </div>
+              `).join('')}
+            </div>
           </div>
         </div>
       </div>
@@ -2660,69 +3746,122 @@ function renderProfile() {
       ${renderTopupModal()}
       ${renderWithdrawModal()}
       ${renderEditProfileModal()}
+      ${renderChangePasswordModal()}
       ${renderFaqModal()}
     </div>
   `;
 }
 
 // ==========================================
-// SHARED MODALS (SCANNER, OVERSTAY, TOPUP, WITHDRAW, RUANGPASS, HUBUNGI JUKIR, RATING, FAQ)
+// SHARED MODALS (REAL QR SCANNER, CHECK-OUT SETTLEMENT, TOPUP, WITHDRAW, RUANGPASS, HUBUNGI JUKIR, RATING, FAQ)
 // ==========================================
 function renderScannerModal() {
   if (!state.scannerModal) return '';
   const isExit = state.scannerMode === 'OUT';
-  const booking = state.scannerTargetBooking || { code: '—', plate: 'Tidak ada antrean', vehicleKind: 'MOBIL', slot: '-' };
+  const queueList = isExit ? state.parkedVehicles.filter(v => v.status === 'ACTIVE') : state.waitingQueue;
+  const booking = state.scannerTargetBooking || queueList[0] || null;
+
   return `
-    <div class="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl relative border border-slate-100">
-        <button onclick="closeScanner()" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 p-1 cursor-pointer">${Icons.close}</button>
+    <div class="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl relative border border-slate-100 max-h-[94dvh] overflow-y-auto">
+        <button type="button" onclick="closeScanner()" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 p-1 cursor-pointer">${Icons.close}</button>
         <span class="text-[10px] font-bold uppercase tracking-wider ${isExit ? 'text-amber-800 bg-amber-50 border-amber-200' : 'text-emerald-800 bg-emerald-50 border-emerald-200'} px-2.5 py-0.5 rounded-full border">${isExit ? 'Validasi Check-Out Keluar' : 'Validasi Check-In Masuk'}</span>
-        <h3 class="font-bold text-slate-900 text-base mt-2">${isExit ? 'Pemindai QR Tiket Keluar' : 'Pemindai QR Tiket Masuk'}</h3>
+        <h3 class="font-bold text-slate-900 text-base mt-1.5">${isExit ? 'Pemindai Kamera QR Keluar' : 'Pemindai Kamera QR Masuk'}</h3>
 
-        <div class="mt-3 py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-left text-xs">
-          <div>
-            <div class="font-bold text-slate-900 text-xs">${booking.plate}</div>
-            <div class="text-[10px] text-slate-400">${booking.slot} • #${booking.code}</div>
+        <!-- Live Real Camera Viewfinder -->
+        <div class="relative w-full aspect-square max-w-[230px] mx-auto my-3 bg-slate-950 rounded-2xl overflow-hidden flex items-center justify-center border-2 ${isExit ? 'border-amber-400/90' : 'border-emerald-400/90'} shadow-inner">
+          <video id="scanner-video-element" autoplay playsinline muted class="hidden absolute inset-0 w-full h-full object-cover"></video>
+          <div id="scanner-hud-placeholder" class="absolute inset-0 flex flex-col items-center justify-center p-4 pointer-events-none">
+            <div class="w-24 h-24 border-2 border-dashed ${isExit ? 'border-amber-400/70' : 'border-emerald-400/70'} rounded-2xl flex items-center justify-center text-white/50">${Icons.scan}</div>
+            <p id="scanner-cam-status" class="text-[10px] text-slate-300 mt-2.5 leading-snug">${state.cameraError ? escHtml(state.cameraError) : 'Mengaktifkan kamera pemindai QR...'}</p>
           </div>
-          <span class="text-[9px] font-mono font-bold px-2 py-0.5 bg-slate-200 text-slate-700 rounded">${isExit ? 'Aktif' : 'Antrean'}</span>
+          <div class="absolute top-2.5 inset-x-2 flex justify-center pointer-events-none">
+            <span id="scanner-cam-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900/80 text-slate-200 text-[9.5px] font-bold">
+              <span>Menyiapkan Kamera...</span>
+            </span>
+          </div>
+          <div class="absolute inset-x-4 h-0.5 ${isExit ? 'bg-amber-400' : 'bg-emerald-400'} scan-line pointer-events-none"></div>
         </div>
 
-        <div class="relative w-48 h-48 mx-auto my-3.5 bg-slate-950 rounded-2xl overflow-hidden flex items-center justify-center border-2 ${isExit ? 'border-amber-400/80' : 'border-emerald-400/80'}">
-          <video id="scanner-video-element" autoplay playsinline class="hidden absolute inset-0 w-full h-full object-cover"></video>
-          <div id="scanner-hud-placeholder" class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-            <div class="w-20 h-20 border border-dashed ${isExit ? 'border-amber-400/60' : 'border-emerald-400/60'} rounded-xl flex items-center justify-center text-white/40">${Icons.scan}</div>
-          </div>
-          <div class="absolute inset-x-3 h-0.5 ${isExit ? 'bg-amber-400' : 'bg-emerald-400'} scan-line"></div>
-        </div>
-
-        <div class="space-y-2">
-          <div class="flex gap-1.5">
-            <input id="scanner-manual-code" type="text" value="${state.manualCodeInput || ''}" oninput="state.manualCodeInput = this.value.toUpperCase();" placeholder="Input kode: ${booking.code}" class="flex-1 h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-mono font-bold uppercase">
-            <button type="button" onclick="handleManualCodeVerify()" class="px-2.5 h-9 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[10px] font-bold cursor-pointer shrink-0">Verifikasi</button>
-          </div>
-          <button type="button" onclick="togglePhysicalCamera()" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">${Icons.camera}<span>Aktifkan Kamera</span></button>
-          <button onclick="handleScannerConfirm()" class="h-11 w-full ${isExit ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 font-black' : 'bg-slate-900 hover:bg-black text-white font-bold'} rounded-xl text-xs shadow-md cursor-pointer">
-            ${isExit ? '✓ Konfirmasi QR Keluar (Lanjut Settlement)' : '✓ Konfirmasi QR Masuk (Mulai Argometer)'}
+        <!-- Camera Controls + Scan QR dari Galeri/Foto -->
+        <div class="flex flex-wrap items-center justify-center gap-1.5 mb-3">
+          <button id="btn-toggle-cam" type="button" onclick="togglePhysicalCamera()" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+            ${Icons.camera}<span>${state.cameraActive ? 'Matikan Kamera' : 'Buka Kamera'}</span>
           </button>
+          <button id="btn-switch-cam" type="button" onclick="switchCameraFacing()" class="${state.cameraActive ? '' : 'hidden'} h-8 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Ganti Kamera Depan / Belakang">
+            ${Icons.switchCam}<span>Balik</span>
+          </button>
+          <label class="h-8 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
+            ${Icons.upload}<span>Scan Foto QR</span>
+            <input type="file" accept="image/*" capture="environment" onchange="handleQrImageUpload(this)" class="hidden">
+          </label>
+        </div>
+
+        <!-- Input Manual Kode E-Tiket -->
+        <div class="space-y-2 text-left">
+          <div class="flex gap-1.5">
+            <input id="scanner-manual-code" type="text" value="${escHtml(state.manualCodeInput || '')}" oninput="state.manualCodeInput = this.value.toUpperCase(); state.scannerError = null; const eEl=document.getElementById('scanner-inline-error'); if(eEl) eEl.classList.add('hidden');" onkeydown="if(event.key==='Enter'){ event.preventDefault(); handleManualCodeVerify(); }" placeholder="Ketik kode: ${booking ? escHtml(booking.code) : 'RP-90101'}" class="flex-1 h-10 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase">
+            <button type="button" onclick="handleManualCodeVerify()" class="px-3 h-10 bg-slate-900 hover:bg-black text-white rounded-xl text-[11px] font-bold cursor-pointer shrink-0">Verifikasi</button>
+          </div>
+          <div id="scanner-inline-error" class="${state.scannerError ? '' : 'hidden'} p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-[11px] font-semibold text-rose-700 leading-snug">
+            ${escHtml(state.scannerError || '')}
+          </div>
+
+          ${queueList.length > 0 ? `
+            <div class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+              <div class="flex items-center justify-between text-[10px]">
+                <span class="font-bold text-slate-500 uppercase">${state.scannerLockedTarget ? 'Target Tiket Terkunci' : `Target ${isExit ? 'Kendaraan Aktif' : 'Antrean Masuk'}`}</span>
+                <span class="font-mono text-slate-400">${state.scannerLockedTarget ? `#${escHtml(state.scannerLockedTarget.code)}` : `${queueList.length} tiket`}</span>
+              </div>
+              <select ${state.scannerLockedTarget ? 'disabled' : ''} onchange="const list = state.scannerMode==='OUT'?state.parkedVehicles.filter(v=>v.status==='ACTIVE'):state.waitingQueue; state.scannerTargetBooking = list.find(x=>x.id===Number(this.value)) || null; state.scannerError = null; render();" class="w-full h-9 px-2.5 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 ${state.scannerLockedTarget ? 'opacity-80 cursor-not-allowed' : ''}">
+                ${queueList.map(q => `<option value="${q.id}" ${booking && q.id === booking.id ? 'selected' : ''}>${escHtml(q.plate)} • #${escHtml(q.code)} (${escHtml(q.slot)})</option>`).join('')}
+              </select>
+              <button type="button" onclick="handleScannerConfirm()" class="h-10 w-full ${isExit ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 font-black' : 'bg-emerald-600 hover:bg-emerald-700 text-white font-bold'} rounded-xl text-xs shadow-sm cursor-pointer">
+                ${isExit ? `✓ Proses Check-Out #${escHtml(booking.code)}` : `✓ Konfirmasi Check-In #${escHtml(booking.code)}`}
+              </button>
+            </div>
+          ` : `
+            <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-500 text-center">
+              Tidak ada tiket pada antrean ${isExit ? 'aktif' : 'menunggu Check-In'} saat ini.
+            </div>
+          `}
         </div>
       </div>
     </div>
   `;
 }
 
-async function handleCheckoutSettlement() {
+async function handleCheckoutSettlement(overstayPaymentMethod = 'AUTO_SALDO') {
+  if (state.isBusy) return;
   const b = state.overstayTargetBooking;
   if (!b) return;
+  state.isBusy = true;
   try {
     const res = await apiRequest('./api/attendant.php?action=scan_out', {
       method: 'POST',
-      body: { booking_id: b.id, booking_code: b.code, scenario: state.overstayScenario }
+      body: {
+        booking_id: b.id,
+        booking_code: b.code,
+        scenario: 'scenario_realtime',
+        overstay_payment_method: overstayPaymentMethod
+      }
     });
     state.overstayModal = false;
     state.overstayTargetBooking = null;
+    state.overstayInsufficientInfo = null;
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('scan_out');
     showToast(res.message);
-  } catch (err) { showToast(err.message, 'error'); }
+  } catch (err) {
+    if (err.code === 'INSUFFICIENT_BALANCE') {
+      state.overstayInsufficientInfo = err.message;
+      render();
+    }
+    showToast(err.message, 'error');
+  } finally {
+    state.isBusy = false;
+  }
 }
 
 function renderOverstayModal() {
@@ -2731,42 +3870,29 @@ function renderOverstayModal() {
   const baseTariff = typeof b.baseParkingTariff === 'number' ? b.baseParkingTariff : getBaseDepositPrice(b.vehicleKind || 'MOBIL');
   const feeApplied = typeof b.platformFee === 'number' ? b.platformFee : (b.usedRuangPass ? 0 : PLATFORM_FEE);
 
-  let actualDurationText = '';
-  let fineAmount = 0;
-  let isOverstay = false;
-
-  if (state.overstayScenario === 'scenario_realtime') {
-    const sec = b.elapsedSec || 0;
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    actualDurationText = (h > 0 || m > 0) ? `${h}j ${m}m (Server Live)` : '< 1 Menit (Server Live)';
-    if (sec > 10800) {
-      fineAmount = Math.ceil((sec - 10800) / 3600) * 1000;
-      isOverstay = true;
-    }
-  } else if (state.overstayScenario === 'scenario_1h45m') {
-    actualDurationText = '1 Jam 45 Menit'; fineAmount = 0;
-  } else if (state.overstayScenario === 'scenario_4h') {
-    actualDurationText = '4 Jam'; fineAmount = 1000; isOverstay = true;
-  } else if (state.overstayScenario === 'scenario_5h') {
-    actualDurationText = '5 Jam'; fineAmount = 2000; isOverstay = true;
-  } else if (state.overstayScenario === 'scenario_6h') {
-    actualDurationText = '6 Jam'; fineAmount = 3000; isOverstay = true;
-  }
+  const sec = b.elapsedSec || 0;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const actualDurationText = (h > 0 || m > 0) ? `${h}j ${m}m` : '< 1 Menit';
+  const overstayHours = sec > 10800 ? Math.ceil((sec - 10800) / 3600) : 0;
+  const fineAmount = overstayHours * 1000;
+  const isOverstay = overstayHours > 0;
+  const driverBalLow = isOverstay && typeof b.driverBalance === 'number' && b.driverBalance < fineAmount;
 
   const split = calculateTransactionBreakdown(baseTariff, fineAmount, feeApplied, !!b.usedRuangPass);
 
   return `
-    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-center shadow-xl relative max-h-[92vh] overflow-y-auto">
-        <button onclick="state.overstayModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-sm text-center shadow-xl relative max-h-[92dvh] overflow-y-auto">
+        <button type="button" onclick="state.overstayModal = false; state.overstayInsufficientInfo = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
         <div class="${isOverstay ? 'bg-amber-50 text-amber-600' : 'bg-emerald-50 text-emerald-700'} p-3 rounded-2xl w-fit mx-auto mb-2">${isOverstay ? Icons.clock : Icons.check}</div>
-        <h3 class="text-base font-bold text-slate-900">Settlement Check-Out (#${b.code})</h3>
-        <p class="text-xs text-slate-500 mt-0.5">${b.plate} • ${b.slot}</p>
+        <h3 class="text-base font-bold text-slate-900">Settlement Check-Out (#${escHtml(b.code)})</h3>
+        <p class="text-xs text-slate-500 mt-0.5">${escHtml(b.plate)} • ${escHtml(b.slot)} • ${escHtml(b.spotShort || b.spotName || '')}</p>
 
         <div class="mt-3 space-y-1.5 text-xs text-left bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
           <div class="flex justify-between"><span class="text-slate-500">Tarif Parkir Awal (Flat 1–3 Jam):</span><span class="font-bold text-slate-800">${split.usedRuangPass ? '1 Kuota RuangPass' : formatIDR(split.baseParkingTariff)}</span></div>
-          <div class="flex justify-between"><span class="text-slate-500">Durasi Aktual &amp; Overstay:</span><span class="font-bold ${isOverstay ? 'text-amber-600' : 'text-emerald-600'}">${actualDurationText} (${formatIDR(split.overstayFee)})</span></div>
+          <div class="flex justify-between"><span class="text-slate-500">Durasi Aktual Argometer:</span><span class="font-bold ${isOverstay ? 'text-amber-600' : 'text-emerald-600'}">${actualDurationText} ${isOverstay ? `(+${overstayHours} Jam)` : '(Flat)'}</span></div>
+          <div class="flex justify-between"><span class="text-slate-500">Biaya Overstay (&gt;3 Jam):</span><span class="font-bold ${isOverstay ? 'text-amber-600' : 'text-slate-800'}">${formatIDR(split.overstayFee)}</span></div>
           <div class="flex justify-between"><span class="text-slate-500">Booking Fee:</span><span class="font-bold text-slate-800">${formatIDR(split.platformFee)}</span></div>
           <div class="pt-2 border-t border-slate-200 flex justify-between items-center">
             <span class="font-bold text-slate-900">Total Bayar Pengendara:</span>
@@ -2774,7 +3900,7 @@ function renderOverstayModal() {
           </div>
         </div>
 
-        <div class="my-2.5 p-3 bg-emerald-50/70 rounded-2xl border border-emerald-200 text-left text-[11px] space-y-1">
+        <div class="my-3 p-3 bg-emerald-50/70 rounded-2xl border border-emerald-200 text-left text-[11px] space-y-1">
           <div class="font-bold text-emerald-950 text-[10px] uppercase">
             ${split.usedRuangPass ? 'Alokasi Pool RuangPass 40:30:30 (+ Overstay):' : 'Alokasi Bagi Hasil 40:30:30 + Booking Fee:'}
           </div>
@@ -2783,20 +3909,17 @@ function renderOverstayModal() {
           <div class="flex justify-between text-emerald-900"><span>• ${split.usedRuangPass ? 'Platform (Margin Paket + 30% ov)' : 'Platform (30% + Booking Fee)'}:</span><span class="font-black text-emerald-800">${formatIDR(split.sharePlatformTotal)}</span></div>
         </div>
 
-        <!-- Penyesuaian Manual / Uji Overstay (Collapsible agar tidak mengganggu alur utama) -->
-        <details class="my-2.5 p-2.5 bg-slate-100 rounded-xl text-left border border-slate-200">
-          <summary class="text-[10px] font-bold text-slate-600 cursor-pointer select-none">Penyesuaian Durasi Manual / Uji Overstay</summary>
-          <div class="grid grid-cols-5 gap-1 text-[9.5px] font-semibold text-center mt-2">
-            <button onclick="state.overstayScenario = 'scenario_realtime'; render();" class="py-1.5 rounded-lg cursor-pointer ${state.overstayScenario === 'scenario_realtime' ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700'}">Live</button>
-            <button onclick="state.overstayScenario = 'scenario_1h45m'; render();" class="py-1.5 rounded-lg cursor-pointer ${state.overstayScenario === 'scenario_1h45m' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}">1j 45m</button>
-            <button onclick="state.overstayScenario = 'scenario_4h'; render();" class="py-1.5 rounded-lg cursor-pointer ${state.overstayScenario === 'scenario_4h' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}">4 Jam</button>
-            <button onclick="state.overstayScenario = 'scenario_5h'; render();" class="py-1.5 rounded-lg cursor-pointer ${state.overstayScenario === 'scenario_5h' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}">5 Jam</button>
-            <button onclick="state.overstayScenario = 'scenario_6h'; render();" class="py-1.5 rounded-lg cursor-pointer ${state.overstayScenario === 'scenario_6h' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}">6 Jam</button>
+        ${(driverBalLow || state.overstayInsufficientInfo) ? `
+          <div class="mb-3 p-3 bg-amber-50 border border-amber-300 rounded-2xl text-left text-[11px] text-amber-950 space-y-2">
+            <div><strong>Saldo RuangPay Pengemudi Kurang:</strong> Saldo saat ini ${formatIDR(b.driverBalance || 0)} (kurang untuk overstay ${formatIDR(fineAmount)}). Arahkan pengemudi membayar overstay via QRIS Pos agar dapat langsung keluar.</div>
+            <button type="button" onclick="handleCheckoutSettlement('QRIS_POS')" class="h-10 w-full bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl font-black text-xs cursor-pointer shadow-xs">
+              ✓ Konfirmasi Lunas Overstay (${formatIDR(fineAmount)}) via QRIS Pos
+            </button>
           </div>
-        </details>
+        ` : ''}
 
-        <button onclick="handleCheckoutSettlement()" class="mt-2 h-12 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs shadow-md cursor-pointer">
-          Selesaikan &amp; Salurkan Bagi Hasil (${isOverstay ? `Overstay ${formatIDR(fineAmount)}` : 'Rp 0 Tambahan'})
+        <button type="button" onclick="handleCheckoutSettlement('AUTO_SALDO')" class="h-12 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs shadow-md cursor-pointer">
+          Selesaikan Check-Out &amp; Salurkan Bagi Hasil (${isOverstay ? `Auto-Debit ${formatIDR(fineAmount)}` : 'Lunas Rp 0 Tambahan'})
         </button>
       </div>
     </div>
@@ -2804,12 +3927,17 @@ function renderOverstayModal() {
 }
 
 async function handleTopUp(amount) {
+  if (state.isBusy) return;
+  state.isBusy = true;
   try {
     const res = await apiRequest('./api/wallet.php?action=topup', { method: 'POST', body: { amount } });
     state.topUpModal = false;
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('topup');
     showToast(res.message);
   } catch (err) { showToast(err.message, 'error'); }
+  finally { state.isBusy = false; }
 }
 
 function renderTopupModal() {
@@ -2843,26 +3971,32 @@ function renderTopupModal() {
 }
 
 async function handleWithdrawSubmit(amount) {
+  if (state.isBusy) return;
+  state.isBusy = true;
   try {
     const res = await apiRequest('./api/wallet.php?action=withdraw', { method: 'POST', body: { amount } });
     state.withdrawModal = false;
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('withdraw');
     showToast(res.message);
   } catch (err) { showToast(err.message, 'error'); }
+  finally { state.isBusy = false; }
 }
 
 function renderWithdrawModal() {
   if (!state.withdrawModal) return '';
-  const bal = state.landownerBalance;
+  const isAttendant = state.userRole === 'ATTENDANT';
+  const bal = state.walletBalance;
   const amt = Math.min(state.withdrawAmount || 100000, Math.max(50000, bal));
   return `
-    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-3xl p-6 w-full max-w-sm text-center shadow-xl relative">
-        <button onclick="state.withdrawModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
-        <h3 class="text-base font-bold text-slate-900">Tarik Saldo Garasi</h3>
+    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-6 w-full max-w-sm text-center shadow-xl relative">
+        <button type="button" onclick="state.withdrawModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+        <h3 class="text-base font-bold text-slate-900">${isAttendant ? 'Tarik Upah Juru Parkir' : 'Tarik Saldo Pemilik Lahan'}</h3>
         <p class="text-xs text-slate-500 mt-1">Saldo tersedia: <strong class="text-emerald-600">${formatIDR(bal)}</strong></p>
         <div class="my-4 text-left space-y-3">
-          <div><label class="block text-[10px] font-semibold uppercase text-slate-400 mb-1">Rekening Pencairan</label><div class="p-3 bg-slate-100 rounded-xl text-xs font-semibold text-slate-800">${state.currentUser?.bank_info || 'Belum diatur'}</div></div>
+          <div><label class="block text-[10px] font-semibold uppercase text-slate-400 mb-1">Rekening / E-Wallet Tujuan</label><div class="p-3 bg-slate-100 rounded-xl text-xs font-semibold text-slate-800">${escHtml(state.currentUser?.bank_info || 'Belum diatur (Edit di Profil)')}</div></div>
           <div>
             <label class="block text-[10px] font-semibold uppercase text-slate-400 mb-1.5">Pilih Nominal (Min. Rp 50.000)</label>
             <div class="grid grid-cols-3 gap-1.5">
@@ -2870,23 +4004,29 @@ function renderWithdrawModal() {
             </div>
           </div>
         </div>
-        <button onclick="handleWithdrawSubmit(${amt})" class="h-11 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs cursor-pointer">Konfirmasi Tarik ${formatIDR(amt)}</button>
+        <button type="button" onclick="handleWithdrawSubmit(${amt})" ${bal < 50000 ? 'disabled' : ''} class="h-11 w-full ${bal < 50000 ? 'bg-slate-300 text-slate-500 cursor-not-allowed' : 'bg-slate-900 hover:bg-black text-white cursor-pointer'} rounded-xl font-bold text-xs">
+          ${bal < 50000 ? 'Saldo Belum Mencapai Min. Rp 50.000' : `Konfirmasi Tarik ${formatIDR(amt)}`}
+        </button>
       </div>
     </div>
   `;
 }
 
 async function purchaseRuangPass(method) {
+  if (state.isBusy) return;
+  state.isBusy = true;
   try {
     const res = await apiRequest('./api/wallet.php?action=buy_ruangpass', { method: 'POST', body: { payment_method: method } });
     state.ruangPassModal = false;
     if (state.vehicleType === 'MOTOR') state.useRuangPassCheckout = true;
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('ruangpass');
     showToast(res.message);
   } catch (err) {
     if (err.code === 'INSUFFICIENT_BALANCE') { state.ruangPassModal = false; state.topUpModal = true; render(); }
     showToast(err.message, 'error');
-  }
+  } finally { state.isBusy = false; }
 }
 
 function useRuangPassNow() {
@@ -2954,7 +4094,7 @@ function renderRuangPassModal() {
 function renderContactJukirModal() {
   if (!state.contactJukirModal) return '';
   const t = state.activeBooking || {};
-  const jukirName = t.jukirName || 'Slamet Riyadi (ID: JK-04)';
+  const jukirName = t.jukirName || 'Slamet Riyadi (ID: JK-01)';
   const jukirPhone = t.jukirPhone || '0878-9988-7766';
   const accessNote = t.accessNote || 'Masuk 30m dari Jl. Soekarno Hatta sebelah minimarket, pagar hijau berplang resmi RuangParkir.';
   const cleanWa = jukirPhone.replace(/[^0-9]/g, '').replace(/^0/, '62');
@@ -2989,24 +4129,34 @@ function toggleFeedbackTag(tag) {
 }
 
 async function submitRatingModal() {
+  if (state.isBusy) return;
   const code = state.ratingTargetCode || (state.activeBooking && state.activeBooking.code);
   const score = state.ratingScore || 5;
+  const comment = (document.getElementById('rating-comment-input')?.value || state.reviewComment || '').trim();
+  state.isBusy = true;
   try {
-    const res = await apiRequest('./api/reviews.php', { method: 'POST', body: { booking_code: code, rating: score, tags: state.selectedFeedbackTags } });
+    const res = await apiRequest('./api/reviews.php', {
+      method: 'POST',
+      body: { booking_code: code, rating: score, tags: state.selectedFeedbackTags, comment }
+    });
     state.ratingModal = false;
     state.ratingTargetCode = null;
+    state.reviewComment = '';
     await refreshAllData();
+    lastSyncFingerprint = buildLiveSyncFingerprint();
+    notifyCrossTabMutation('review');
     showToast(res.message);
   } catch (err) { showToast(err.message, 'error'); }
+  finally { state.isBusy = false; }
 }
 
 function renderRatingModal() {
   if (!state.ratingModal) return '';
   const score = state.ratingScore || 5;
   return `
-    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-3xl p-6 w-full max-w-sm text-center shadow-2xl relative">
-        <button onclick="state.ratingModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-6 w-full max-w-sm text-center shadow-2xl relative">
+        <button type="button" onclick="state.ratingModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
         <div class="w-12 h-12 bg-amber-50 text-amber-500 rounded-2xl mx-auto flex items-center justify-center mb-2 border border-amber-200">${Icons.star}</div>
         <h3 class="font-bold text-slate-900 text-base">Beri Penilaian &amp; Ulasan</h3>
         <div class="flex items-center justify-center gap-2 py-3">
@@ -3018,8 +4168,9 @@ function renderRatingModal() {
     return `<button type="button" onclick="toggleFeedbackTag('${tag}')" class="text-[10px] font-medium px-2.5 py-1 rounded-full border cursor-pointer ${active ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-50 border-slate-200 text-slate-600'}">${active ? '✓ ' : '+ '}${tag}</button>`;
   }).join('')}
         </div>
+        <textarea id="rating-comment-input" rows="2" oninput="state.reviewComment = this.value;" placeholder="Tulis pengalaman parkir Anda (opsional)..." class="w-full p-2.5 mb-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-left font-medium">${escHtml(state.reviewComment || '')}</textarea>
         ${score < 3 ? `<div class="mb-3 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-[10px] text-rose-800 text-left"><strong>SOP QC:</strong> Rating &lt; 3 bintang otomatis ditandai untuk ditinjau tim operasional dalam 24 jam.</div>` : ''}
-        <button onclick="submitRatingModal()" class="h-11 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs cursor-pointer">Kirim Penilaian</button>
+        <button type="button" onclick="submitRatingModal()" class="h-11 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs cursor-pointer">Kirim Penilaian</button>
       </div>
     </div>
   `;
@@ -3078,6 +4229,7 @@ function render() {
     ${renderRuangPassModal()}
     ${renderContactJukirModal()}
     ${renderMidtransPendingModal()}
+    ${renderSwitchSpotModal()}
     ${content}
   `;
 

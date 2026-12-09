@@ -15,12 +15,16 @@ try {
         $stmt = $pdo->prepare(
             "SELECT b.*, p.name AS spot_name, p.short_name AS spot_short, p.jukir_label, p.jukir_phone, p.access_note,
                     r.rating AS review_rating, r.feedback_tags AS review_tags, r.qc_flag AS review_qc,
-                    IF(b.checked_in_at IS NOT NULL AND b.status = 'ACTIVE', TIMESTAMPDIFF(SECOND, b.checked_in_at, NOW()), 0) AS elapsed_sec
+                    CASE
+                      WHEN b.checked_in_at IS NOT NULL AND b.status = 'ACTIVE' THEN GREATEST(0, TIMESTAMPDIFF(SECOND, b.checked_in_at, NOW()))
+                      WHEN b.checked_in_at IS NOT NULL AND b.checked_out_at IS NOT NULL AND b.status = 'FINISHED' THEN GREATEST(0, TIMESTAMPDIFF(SECOND, b.checked_in_at, b.checked_out_at))
+                      ELSE 0
+                    END AS elapsed_sec
              FROM bookings b
              JOIN parking_spots p ON p.id = b.spot_id
              LEFT JOIN reviews r ON r.booking_id = b.id
              WHERE b.driver_id = ?
-             ORDER BY b.id DESC
+             ORDER BY FIELD(b.status, 'ACTIVE', 'WAITING_CHECKIN', 'FINISHED', 'CANCELLED'), COALESCE(b.checked_out_at, b.created_at) DESC, b.id DESC
              LIMIT 30"
         );
         $stmt->execute([$user['id']]);
@@ -106,6 +110,24 @@ try {
         }
         if ($plateNumber === '') {
             jsonResponse(['ok' => false, 'message' => 'Nomor plat kendaraan wajib diisi.'], 422);
+        }
+
+        // Cegah double-booking untuk pelat kendaraan yang sama saat masih ada tiket WAITING_CHECKIN / ACTIVE
+        $normPlate = preg_replace('/\s+/', '', strtoupper($plateNumber));
+        $dupStmt = $pdo->prepare(
+            "SELECT b.booking_code, b.status, p.short_name
+             FROM bookings b
+             JOIN parking_spots p ON p.id = b.spot_id
+             WHERE REPLACE(UPPER(b.plate_number), ' ', '') = ? AND b.status IN ('WAITING_CHECKIN', 'ACTIVE')
+             LIMIT 1"
+        );
+        $dupStmt->execute([$normPlate]);
+        if ($dup = $dupStmt->fetch()) {
+            $stLabel = $dup['status'] === 'ACTIVE' ? 'sedang terparkir aktif' : 'sedang menunggu Check-In';
+            jsonResponse([
+                'ok'      => false,
+                'message' => 'Kendaraan berpelat ' . $plateNumber . ' ' . $stLabel . ' di ' . $dup['short_name'] . ' (#' . $dup['booking_code'] . '). Selesaikan atau batalkan tiket tersebut dahulu, atau gunakan pelat kendaraan lain.',
+            ], 409);
         }
 
         $pdo->beginTransaction();
@@ -195,7 +217,11 @@ try {
         }
 
         $bookingCode = 'RP-' . random_int(10000, 99999);
-        $vehLabel = $vehicleType === 'MOBIL' ? 'Mobil Tamu' : 'Motor Tamu';
+        $customModel = trim((string)($data['vehicle_model'] ?? ($uRow['vehicle_model'] ?? '')));
+        $vehLabel = $customModel !== ''
+            ? $customModel
+            : ($vehicleType === 'MOBIL' ? 'Mobil Pribadi' : 'Sepeda Motor');
+        $assignedAttendantId = $spot['attendant_id'] ?: getDefaultUserIdByRole($pdo, 'ATTENDANT');
         $ins = $pdo->prepare(
             'INSERT INTO bookings
              (booking_code, driver_id, spot_id, attendant_id, vehicle_type, vehicle_label, plate_number, slot_label,
@@ -207,7 +233,7 @@ try {
             $bookingCode,
             $user['id'],
             $spotId,
-            $spot['attendant_id'] ?: 3,
+            $assignedAttendantId,
             $vehicleType,
             $vehLabel,
             $plateNumber,
