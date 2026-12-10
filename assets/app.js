@@ -4,17 +4,63 @@
  */
 
 const LOGO_SRC = './assets/logo-ruangparkir.png';
-const PLATFORM_FEE = 1000; // Booking Fee Rp1.000 (100% Platform)
-const RUANGPASS_CONFIG = {
-  price: 50000,
-  totalQuota: 20,
-  perParkCost: 2500,
-  landownerPool: 20000,
-  jukirPool: 15000,
-  platformMargin: 15000,
-  landownerPerUse: 1000,
-  jukirPerUse: 750
+const BOOKING_FEE = { MOTOR: 1000, MOBIL: 2000 }; // Booking Fee 100% Platform (Motor Rp1.000 / Mobil Rp2.000)
+const PLATFORM_FEE = BOOKING_FEE.MOTOR;
+const MEMBERSHIP_PLANS = {
+  MOTOR: {
+    vehicleType: 'MOTOR',
+    name: 'Membership Motor',
+    price: 210000,
+    baseBundle: 180000, // Rp6.000/6j x 30 hari
+    memberFee: 20000,
+    serviceFee: 10000,
+    totalQuota: 30,
+    dailyHours: 6,
+    landownerPool: 72000,  // 40% dari Rp180.000
+    jukirPool: 54000,      // 30% dari Rp180.000
+    platformMargin: 84000, // 30% (Rp54.000) + Biaya Member & Layanan (Rp30.000)
+    landownerPerUse: 2400, // Rp72.000 / 30 sesi
+    jukirPerUse: 1800      // Rp54.000 / 30 sesi
+  },
+  MOBIL: {
+    vehicleType: 'MOBIL',
+    name: 'Membership Mobil',
+    price: 430000,
+    baseBundle: 390000, // Rp13.000/6j x 30 hari
+    memberFee: 25000,
+    serviceFee: 15000,
+    totalQuota: 30,
+    dailyHours: 6,
+    landownerPool: 156000,  // 40% dari Rp390.000
+    jukirPool: 117000,      // 30% dari Rp390.000
+    platformMargin: 157000, // 30% (Rp117.000) + Biaya Member & Layanan (Rp40.000)
+    landownerPerUse: 5200,  // Rp156.000 / 30 sesi
+    jukirPerUse: 3900       // Rp117.000 / 30 sesi
+  }
 };
+const RUANGPASS_CONFIG = MEMBERSHIP_PLANS.MOTOR;
+
+function getBookingFee(vehicleType) {
+  return String(vehicleType || '').toUpperCase() === 'MOBIL' ? BOOKING_FEE.MOBIL : BOOKING_FEE.MOTOR;
+}
+
+function getMembershipPlan(vehicleType) {
+  return String(vehicleType || '').toUpperCase() === 'MOBIL' ? MEMBERSHIP_PLANS.MOBIL : MEMBERSHIP_PLANS.MOTOR;
+}
+
+function getActiveMembership(vehicleType) {
+  const vt = String(vehicleType || '').toUpperCase() === 'MOBIL' ? 'MOBIL' : 'MOTOR';
+  return (state.memberships && state.memberships[vt]) || { active: false, vehicleType: vt, remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' };
+}
+
+function getMembershipBadgeText(compact = false) {
+  const m = getActiveMembership('MOTOR');
+  const c = getActiveMembership('MOBIL');
+  if (m.active && c.active) return compact ? `Member (${m.remainingQuota}+${c.remainingQuota})` : `Member Mtr ${m.remainingQuota} • Mbl ${c.remainingQuota}`;
+  if (m.active) return compact ? `Mtr (${m.remainingQuota}/30)` : `Member Motor (${m.remainingQuota}/${m.totalQuota})`;
+  if (c.active) return compact ? `Mbl (${c.remainingQuota}/30)` : `Member Mobil (${c.remainingQuota}/${c.totalQuota})`;
+  return compact ? 'Membership' : 'Membership Bulanan';
+}
 
 // CENTRAL APPLICATION STATE
 const state = {
@@ -83,7 +129,12 @@ const state = {
   paymentMethod: 'SALDO',
   promoCode: '',
   discountAmount: 0,
-  ruangPass: { active: false, remainingQuota: 0, totalQuota: 20, validUntil: '30 Hari' },
+  ruangPass: { active: false, remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' },
+  memberships: {
+    MOTOR: { active: false, vehicleType: 'MOTOR', remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' },
+    MOBIL: { active: false, vehicleType: 'MOBIL', remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' }
+  },
+  ruangPassModalPlan: 'MOTOR',
   useRuangPassCheckout: false,
 
   // Ticket & Live Server Argometer
@@ -235,8 +286,9 @@ function buildLiveSyncFingerprint() {
     uid: state.currentUser?.id || null,
     role: state.userRole,
     bal: state.walletBalance,
-    rpRem: state.ruangPass?.remainingQuota ?? 0,
-    rpAct: !!state.ruangPass?.active,
+    rpRemM: state.memberships?.MOTOR?.remainingQuota ?? 0,
+    rpRemC: state.memberships?.MOBIL?.remainingQuota ?? 0,
+    rpAct: !!(state.memberships?.MOTOR?.active || state.memberships?.MOBIL?.active),
     abId: state.activeBooking?.id || null,
     abSt: state.activeBooking?.status || null,
     abCost: state.activeBooking?.cost ?? 0,
@@ -451,14 +503,19 @@ function applyAuthPayload(payload) {
   if (payload.user.default_plate) {
     state.plateNumber = payload.user.default_plate;
   }
+  if (payload.memberships) {
+    state.memberships = payload.memberships;
+  } else if (payload.ruangPass) {
+    state.memberships = {
+      MOTOR: payload.ruangPass.motor || { active: !!payload.ruangPass.active, vehicleType: 'MOTOR', remainingQuota: payload.ruangPass.remainingQuota || 0, totalQuota: payload.ruangPass.totalQuota || 30, validUntil: payload.ruangPass.validUntil || '30 Hari' },
+      MOBIL: payload.ruangPass.mobil || { active: false, vehicleType: 'MOBIL', remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' }
+    };
+  }
   if (payload.ruangPass) {
     state.ruangPass = payload.ruangPass;
-    if (payload.ruangPass.active && payload.ruangPass.remainingQuota > 0 && state.vehicleType === 'MOTOR') {
-      state.useRuangPassCheckout = true;
-    } else if (!payload.ruangPass.active || payload.ruangPass.remainingQuota <= 0) {
-      state.useRuangPassCheckout = false;
-    }
   }
+  const activePassForVeh = getActiveMembership(state.vehicleType);
+  state.useRuangPassCheckout = !!(activePassForVeh.active && activePassForVeh.remainingQuota > 0);
   if (Array.isArray(payload.bookmarks)) state.bookmarkedSpots = payload.bookmarks;
 }
 
@@ -514,17 +571,21 @@ function getSelectedSpot() {
   return state.spots.find(s => s.id === state.selectedSpotId) || state.spots[0] || null;
 }
 
-function calculateTransactionBreakdown(baseParkingTariff, overstayFee, platformFeeApplied, usedRuangPass) {
+function calculateTransactionBreakdown(baseParkingTariff, overstayFee, platformFeeApplied, usedRuangPass, vehicleType = 'MOTOR') {
   if (usedRuangPass) {
+    const plan = getMembershipPlan(vehicleType);
     const ovL = Math.round(overstayFee * 0.4);
     const ovJ = Math.round(overstayFee * 0.3);
     const ovP = Math.round(overstayFee * 0.3);
     return {
       baseParkingTariff: 0, overstayFee, totalParkingTariff: overstayFee,
       platformFee: 0, totalUserPaid: overstayFee,
-      shareLandowner: RUANGPASS_CONFIG.landownerPerUse + ovL,
-      shareJukir: RUANGPASS_CONFIG.jukirPerUse + ovJ,
-      platformCommission: ovP, sharePlatformTotal: ovP, usedRuangPass: true
+      shareLandowner: plan.landownerPerUse + ovL,
+      shareJukir: plan.jukirPerUse + ovJ,
+      poolLandownerBase: plan.landownerPerUse,
+      poolJukirBase: plan.jukirPerUse,
+      platformCommission: ovP, sharePlatformTotal: ovP, usedRuangPass: true,
+      vehicleType: plan.vehicleType
     };
   }
   const totalParkingTariff = baseParkingTariff + overstayFee;
@@ -536,7 +597,8 @@ function calculateTransactionBreakdown(baseParkingTariff, overstayFee, platformF
   return {
     baseParkingTariff, overstayFee, totalParkingTariff,
     platformFee: platformFeeApplied, totalUserPaid,
-    shareLandowner, shareJukir, platformCommission, sharePlatformTotal, usedRuangPass: false
+    shareLandowner, shareJukir, platformCommission, sharePlatformTotal, usedRuangPass: false,
+    vehicleType: String(vehicleType || '').toUpperCase() === 'MOBIL' ? 'MOBIL' : 'MOTOR'
   };
 }
 
@@ -930,7 +992,11 @@ async function handleResetDatabase() {
     state.allPartnerSpots = [];
     state.walletLogs = [];
     state.withdrawals = [];
-    state.ruangPass = { active: false, remainingQuota: 0, totalQuota: 20, validUntil: '30 Hari' };
+    state.ruangPass = { active: false, remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' };
+    state.memberships = {
+      MOTOR: { active: false, vehicleType: 'MOTOR', remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' },
+      MOBIL: { active: false, vehicleType: 'MOBIL', remainingQuota: 0, totalQuota: 30, validUntil: '30 Hari' }
+    };
     state.useRuangPassCheckout = false;
     state.promoCode = '';
     state.discountAmount = 0;
@@ -983,8 +1049,8 @@ function renderLogin() {
                 </p>
               </div>
               <div class="space-y-2.5 pt-6 border-t border-slate-800 text-xs">
-                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Motor Rp 3.000 • Mobil Rp 8.000 (Flat 3 Jam + Booking Fee Rp 1.000)</span></div>
-                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Langganan RuangPass Rp 50.000/bln (20x Parkir Motor)</span></div>
+                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Motor Rp 3.000 (+Fee Rp 1.000 = Rp 4.000) • Mobil Rp 8.000 (+Fee Rp 2.000 = Rp 10.000)</span></div>
+                <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Membership 30 Hari (6j/hr): Motor Rp 210.000 • Mobil Rp 430.000</span></div>
                 <div class="flex items-center gap-2 text-slate-200"><span class="text-emerald-400">${Icons.check}</span><span>Check-In &amp; Check-Out cashless via Scan QR Kamera Juru Parkir</span></div>
               </div>
             `}
@@ -1544,7 +1610,9 @@ function renderHome() {
 
   const isBookmarked = state.bookmarkedSpots.includes(spot.id);
   const displayBasePrice = spot.category === 'Motor' ? spot.priceMotor : spot.priceMobil;
+  const displayBookingFee = spot.category === 'Motor' ? BOOKING_FEE.MOTOR : BOOKING_FEE.MOBIL;
   const isSpotFull = spot.isOpen && (spot.availableCar + spot.availableBike) <= 0;
+  const hasAnyMember = !!(getActiveMembership('MOTOR').active || getActiveMembership('MOBIL').active);
 
   // === DESKTOP WEB RESPONSIVE LAYOUT ===
   if (!mob) {
@@ -1564,9 +1632,9 @@ function renderHome() {
               ${['Semua', 'Mobil', 'Motor', 'Tersedia'].map(f => `
                 <button onclick="state.activeFilter='${f}'; render();" class="px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer border ${state.activeFilter === f ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">${f}</button>
               `).join('')}
-              <button onclick="state.ruangPassModal = true; render();" class="px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 ${state.ruangPass.active ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'}">
+              <button onclick="state.ruangPassModal = true; render();" class="px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 ${hasAnyMember ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'}">
                 <span>★</span>
-                <span>${state.ruangPass.active ? `RuangPass (${state.ruangPass.remainingQuota}/${state.ruangPass.totalQuota})` : 'RuangPass Rp 50k'}</span>
+                <span>${getMembershipBadgeText(false)}</span>
               </button>
               <div class="h-8 w-px bg-slate-200 mx-1"></div>
               <div class="flex items-center gap-2">
@@ -1628,7 +1696,7 @@ function renderHome() {
                 <div class="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 flex items-center justify-between gap-2">
                   <div>
                     <div class="text-[10px] text-slate-400 uppercase font-semibold">Tarif Flat 1–3 Jam</div>
-                    <div class="text-base font-black text-emerald-600">${formatIDR(displayBasePrice)} <span class="text-[11px] font-medium text-slate-500">+ Booking Fee Rp 1.000</span></div>
+                    <div class="text-base font-black text-emerald-600">${formatIDR(displayBasePrice)} <span class="text-[11px] font-medium text-slate-500">+ Booking Fee ${formatIDR(displayBookingFee)}</span></div>
                   </div>
                   <div class="flex items-center gap-1.5">
                     <button onclick="openGoogleMapsRoute(${spot.id})" class="h-10 px-2.5 bg-white hover:bg-slate-100 rounded-xl border border-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer" title="Buka Rute di Google Maps">${Icons.navigation}<span>Rute</span></button>
@@ -1693,8 +1761,8 @@ function renderHome() {
             ${['Semua', 'Mobil', 'Motor', 'Tersedia'].map(f => `
               <button onclick="state.activeFilter='${f}'; render();" class="px-3 py-1 rounded-full text-[11px] font-medium transition cursor-pointer shrink-0 border ${state.activeFilter === f ? 'bg-slate-900 text-white border-slate-900 shadow-sm' : 'bg-white/90 text-slate-600 border-slate-200'}">${f}</button>
             `).join('')}
-            <button onclick="state.ruangPassModal = true; render();" class="px-3 py-1 rounded-full text-[11px] font-bold transition cursor-pointer shrink-0 border flex items-center gap-1 ${state.ruangPass.active ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}">
-              <span>★</span><span>${state.ruangPass.active ? `Pass (${state.ruangPass.remainingQuota})` : 'RuangPass'}</span>
+            <button onclick="state.ruangPassModal = true; render();" class="px-3 py-1 rounded-full text-[11px] font-bold transition cursor-pointer shrink-0 border flex items-center gap-1 ${hasAnyMember ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}">
+              <span>★</span><span>${getMembershipBadgeText(true)}</span>
             </button>
           </div>
         </div>
@@ -1723,7 +1791,7 @@ function renderHome() {
                 <div class="flex items-center gap-1 text-[11px] text-slate-700 font-medium">${Icons.star}<span>${spot.rating}</span><span class="text-slate-400">(${spot.reviews})</span></div>
                 <div class="text-right">
                   <span class="text-xs font-bold text-emerald-600">${formatIDR(displayBasePrice)} / 3 Jam</span>
-                  <span class="block text-[9px] text-slate-400">+ Booking Fee Rp 1.000</span>
+                  <span class="block text-[9px] text-slate-400">+ Booking Fee ${formatIDR(displayBookingFee)}</span>
                 </div>
               </div>
             </div>
@@ -1843,15 +1911,15 @@ function renderDetail() {
                   <div class="text-slate-400 text-[10px]">+Rp 1.000 / jam berikutnya</div>
                 </div>
               </div>
-              <div class="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200/80 flex items-center justify-between text-[11px]">
+              <div class="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200/80 flex items-center justify-between text-[11px] gap-2">
                 <div>
-                  <span class="font-bold text-emerald-900">Booking Fee</span>
-                  <div class="text-[10px] text-emerald-700">Total awal Motor Rp 4.000 • Mobil Rp 9.000</div>
+                  <span class="font-bold text-emerald-900">Booking Fee Platform</span>
+                  <div class="text-[10px] text-emerald-700">Total awal Motor <strong>Rp 4.000</strong> • Mobil <strong>Rp 10.000</strong></div>
                 </div>
-                <span class="font-extrabold text-emerald-800 shrink-0">+Rp 1.000</span>
+                <span class="font-extrabold text-emerald-800 shrink-0 text-right leading-tight">Mtr +Rp 1.000<br>Mbl +Rp 2.000</span>
               </div>
               <div class="p-2.5 bg-slate-100/70 rounded-xl text-[11px] text-slate-600 leading-relaxed border border-slate-200/60">
-                <strong>Aturan Flat 1–3 Jam:</strong> Tidak ada pengembalian sisa waktu bila keluar &lt; 3 jam, dan <strong>Rp 0 tambahan</strong> bila &le; 3 jam. Overstay &gt; 3 jam +Rp 1.000/jam.
+                <strong>Aturan Flat 1–3 Jam:</strong> Tidak ada pengembalian sisa waktu bila keluar &lt; 3 jam, dan <strong>Rp 0 tambahan</strong> bila &le; 3 jam. Overstay &gt; 3 jam +Rp 1.000/jam. (Membership: patokan <strong>6 jam/hari</strong>, bebas Booking Fee).
               </div>
               ${!mob ? `
                 <button onclick="const s=getSelectedSpot(); if(!s.isOpen){ showToast('Garasi sedang tutup sementara','error'); return; } if((s.availableCar+s.availableBike)<=0){ showToast('Semua slot sedang penuh','error'); return; } if(s.availableCar === 0) state.vehicleType='MOTOR'; setScreen('CHECKOUT')" class="h-12 w-full rounded-xl font-bold text-sm transition active:scale-[0.99] shadow-md flex items-center justify-center gap-2 cursor-pointer ${(!spot.isOpen || (spot.availableCar + spot.availableBike) <= 0) ? 'bg-slate-300 text-slate-600' : 'bg-slate-900 hover:bg-black text-white'}">
@@ -1878,9 +1946,10 @@ function renderDetail() {
 function applyPromoCode() {
   const code = (document.getElementById('checkout-promo-input')?.value || '').trim().toUpperCase();
   state.promoCode = code;
+  const currentFee = getBookingFee(state.vehicleType);
   if (code === 'HEMAT1K' || code === 'DISKONPARKIR') {
-    state.discountAmount = PLATFORM_FEE;
-    showToast('Promo valid! Bebas Booking Fee Rp 1.000.');
+    state.discountAmount = currentFee;
+    showToast(`Promo valid! Bebas Booking Fee ${formatIDR(currentFee)}.`);
   } else if (code === '') {
     state.discountAmount = 0;
   } else {
@@ -2005,7 +2074,9 @@ function renderMidtransPendingModal() {
   const ord = state.pendingMidtransOrder;
   const purposeLabel = ord.purpose === 'TOPUP'
     ? 'Top Up Saldo RuangPay'
-    : (ord.purpose === 'RUANGPASS' ? 'Langganan RuangPass (20x Motor)' : 'Reservasi Slot Parkir');
+    : (ord.purpose === 'RUANGPASS'
+      ? (ord.amount >= 400000 ? 'Membership Mobil (30 Hari • 6j/hr)' : 'Membership Motor (30 Hari • 6j/hr)')
+      : 'Reservasi Slot Parkir');
   return `
     <div class="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
       <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative space-y-3.5 border border-slate-100">
@@ -2103,13 +2174,22 @@ function renderCheckout() {
     state.vehicleType = 'MOBIL';
   }
   const baseDeposit = getBaseDepositPrice(state.vehicleType);
-  const canUseRuangPass = state.vehicleType === 'MOTOR' && state.ruangPass.active && state.ruangPass.remainingQuota > 0;
+  const currentBookingFee = getBookingFee(state.vehicleType);
+  const activePass = getActiveMembership(state.vehicleType);
+  const otherVeh = state.vehicleType === 'MOBIL' ? 'MOTOR' : 'MOBIL';
+  const otherPass = getActiveMembership(otherVeh);
+  const canUseRuangPass = !!(activePass.active && activePass.remainingQuota > 0);
   const usingRuangPass = canUseRuangPass && state.useRuangPassCheckout;
-  const effectivePlatformFee = usingRuangPass ? 0 : Math.max(0, PLATFORM_FEE - state.discountAmount);
+  const promoApplied = (state.promoCode === 'HEMAT1K' || state.promoCode === 'DISKONPARKIR');
+  const effectivePlatformFee = usingRuangPass ? 0 : (promoApplied ? 0 : currentBookingFee);
   const effectiveBaseDeposit = usingRuangPass ? 0 : baseDeposit;
-  const estExtraHours = state.plannedDuration > 3 ? (state.plannedDuration - 3) : 0;
+  const freeHoursLimit = usingRuangPass ? 6 : 3;
+  const estExtraHours = state.plannedDuration > freeHoursLimit ? (state.plannedDuration - freeHoursLimit) : 0;
   const estExtraCost = estExtraHours * 1000;
   const finalPayNow = effectiveBaseDeposit + effectivePlatformFee;
+  const planForVeh = getMembershipPlan(state.vehicleType);
+  const motorPass = getActiveMembership('MOTOR');
+  const mobilPass = getActiveMembership('MOBIL');
 
   return `
     <div class="flex flex-col min-h-screen bg-slate-50 ${mob && state.viewMode === 'MOBILE' ? 'pt-7 pb-36' : ''}" id="screen-checkout">
@@ -2138,43 +2218,44 @@ function renderCheckout() {
             <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/80 space-y-2.5">
               <label class="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">1. Jenis Kendaraan</label>
               <div class="grid grid-cols-2 gap-2.5">
-                <button type="button" ${spot.availableCar <= 0 ? 'disabled' : ''} onclick="state.vehicleType = 'MOBIL'; state.useRuangPassCheckout = false; render();" class="p-3 rounded-xl border text-center transition flex flex-col items-center gap-1.5 ${spot.availableCar <= 0 ? 'opacity-40 cursor-not-allowed bg-slate-50 border-slate-200' : 'cursor-pointer ' + (state.vehicleType === 'MOBIL' ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900' : 'border-slate-200 bg-white')}">
+                <button type="button" ${spot.availableCar <= 0 ? 'disabled' : ''} onclick="state.vehicleType = 'MOBIL'; state.useRuangPassCheckout = !!(getActiveMembership('MOBIL').active && getActiveMembership('MOBIL').remainingQuota > 0); render();" class="p-3 rounded-xl border text-center transition flex flex-col items-center gap-1.5 ${spot.availableCar <= 0 ? 'opacity-40 cursor-not-allowed bg-slate-50 border-slate-200' : 'cursor-pointer ' + (state.vehicleType === 'MOBIL' ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900' : 'border-slate-200 bg-white')}">
                   <div class="p-2 rounded-lg ${state.vehicleType === 'MOBIL' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}">${Icons.car}</div>
                   <div class="font-bold text-xs text-slate-900">Mobil (${spot.availableCar} sisa)</div>
-                  <div class="text-[11px] font-semibold text-emerald-600">Rp 8.000 <span class="text-[10px] text-slate-400 font-normal">(Flat 3 Jam)</span></div>
+                  <div class="text-[11px] font-semibold text-emerald-600">${mobilPass.active && mobilPass.remainingQuota > 0 ? '★ 1 Sesi Member (Rp 0)' : 'Rp 8.000 <span class="text-[10px] text-slate-400 font-normal">(+Fee Rp 2k)</span>'}</div>
                 </button>
-                <button type="button" ${spot.availableBike <= 0 ? 'disabled' : ''} onclick="state.vehicleType = 'MOTOR'; if(state.ruangPass.active && state.ruangPass.remainingQuota > 0){ state.useRuangPassCheckout = true; } render();" class="p-3 rounded-xl border text-center transition flex flex-col items-center gap-1.5 ${spot.availableBike <= 0 ? 'opacity-40 cursor-not-allowed bg-slate-50 border-slate-200' : 'cursor-pointer ' + (state.vehicleType === 'MOTOR' ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900' : 'border-slate-200 bg-white')}">
+                <button type="button" ${spot.availableBike <= 0 ? 'disabled' : ''} onclick="state.vehicleType = 'MOTOR'; state.useRuangPassCheckout = !!(getActiveMembership('MOTOR').active && getActiveMembership('MOTOR').remainingQuota > 0); render();" class="p-3 rounded-xl border text-center transition flex flex-col items-center gap-1.5 ${spot.availableBike <= 0 ? 'opacity-40 cursor-not-allowed bg-slate-50 border-slate-200' : 'cursor-pointer ' + (state.vehicleType === 'MOTOR' ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900' : 'border-slate-200 bg-white')}">
                   <div class="p-2 rounded-lg ${state.vehicleType === 'MOTOR' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}">${Icons.bike}</div>
                   <div class="font-bold text-xs text-slate-900">Motor (${spot.availableBike} sisa)</div>
-                  <div class="text-[11px] font-semibold text-emerald-600">${state.ruangPass.active && state.ruangPass.remainingQuota > 0 ? '★ 1 Kuota Pass (Rp 0)' : 'Rp 3.000 <span class="text-[10px] text-slate-400 font-normal">(Flat 3 Jam)</span>'}</div>
+                  <div class="text-[11px] font-semibold text-emerald-600">${motorPass.active && motorPass.remainingQuota > 0 ? '★ 1 Sesi Member (Rp 0)' : 'Rp 3.000 <span class="text-[10px] text-slate-400 font-normal">(+Fee Rp 1k)</span>'}</div>
                 </button>
               </div>
-              ${state.vehicleType === 'MOBIL' && state.ruangPass.active && state.ruangPass.remainingQuota > 0 && spot.availableBike > 0 ? `
-                <div onclick="state.vehicleType = 'MOTOR'; state.useRuangPassCheckout = true; render();" class="p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-300 flex items-center justify-between gap-2 cursor-pointer transition">
-                  <div>
-                    <div class="text-xs font-bold text-emerald-900">★ Anda punya RuangPass Aktif (${state.ruangPass.remainingQuota}/${state.ruangPass.totalQuota} Kuota Motor)</div>
-                    <div class="text-[10px] text-emerald-700 mt-0.5">RuangPass khusus Motor. Klik di sini untuk ganti ke Motor &amp; parkir Rp 0 (Bebas Fee)!</div>
-                  </div>
-                  <span class="px-2.5 py-1.5 bg-emerald-600 text-white text-[10px] font-bold rounded-lg shrink-0">Pakai Pass</span>
-                </div>
-              ` : ''}
-              ${state.vehicleType === 'MOTOR' ? (canUseRuangPass ? `
+              ${canUseRuangPass ? `
                 <div onclick="state.useRuangPassCheckout = !state.useRuangPassCheckout; render();" class="p-3 rounded-xl border transition flex items-center justify-between cursor-pointer ${usingRuangPass ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500' : 'bg-slate-50 border-slate-200'}">
                   <div>
-                    <div class="text-xs font-bold text-emerald-900">★ Gunakan Kuota RuangPass (Sisa ${state.ruangPass.remainingQuota}/${state.ruangPass.totalQuota})</div>
-                    <div class="text-[10px] text-emerald-700 mt-0.5">Potong 1 kuota motor • Rp 0 sekarang &amp; bebas Booking Fee Rp 1.000</div>
+                    <div class="text-xs font-bold text-emerald-900">★ Gunakan ${planForVeh.name} (Sisa ${activePass.remainingQuota}/${activePass.totalQuota} Sesi)</div>
+                    <div class="text-[10px] text-emerald-700 mt-0.5">Potong 1 sesi harian (maks. 6 jam) • Rp 0 &amp; bebas Booking Fee ${formatIDR(currentBookingFee)}</div>
                   </div>
                   <div class="w-5 h-5 rounded-md border flex items-center justify-center ${usingRuangPass ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-slate-300'}">${usingRuangPass ? Icons.check : ''}</div>
                 </div>
               ` : `
-                <div onclick="state.ruangPassModal = true; render();" class="p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200 flex items-center justify-between gap-2 cursor-pointer">
-                  <div>
-                    <div class="text-[11px] font-bold text-emerald-900">★ Hemat dengan RuangPass (Rp 50.000/bln)</div>
-                    <div class="text-[10px] text-emerald-700">20x parkir motor (Rp 2.500/parkir vs Rp 4.000 reguler)</div>
+                ${(otherPass.active && otherPass.remainingQuota > 0 && ((otherVeh === 'MOTOR' && spot.availableBike > 0) || (otherVeh === 'MOBIL' && spot.availableCar > 0))) ? `
+                  <div onclick="state.vehicleType = '${otherVeh}'; state.useRuangPassCheckout = true; render();" class="p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-300 flex items-center justify-between gap-2 cursor-pointer transition">
+                    <div>
+                      <div class="text-xs font-bold text-emerald-900">★ Anda punya Membership ${otherVeh === 'MOBIL' ? 'Mobil' : 'Motor'} Aktif (${otherPass.remainingQuota}/${otherPass.totalQuota} Sesi)</div>
+                      <div class="text-[10px] text-emerald-700 mt-0.5">Klik untuk beralih ke ${otherVeh === 'MOBIL' ? 'Mobil' : 'Motor'} &amp; parkir Rp 0 (maks. 6 jam, bebas Fee)!</div>
+                    </div>
+                    <span class="px-2.5 py-1.5 bg-emerald-600 text-white text-[10px] font-bold rounded-lg shrink-0">Pakai Member</span>
                   </div>
-                  <span class="px-2 py-1 bg-emerald-600 text-white text-[10px] font-bold rounded-lg shrink-0">Aktifkan</span>
-                </div>
-              `) : ''}
+                ` : `
+                  <div onclick="state.ruangPassModalPlan = '${state.vehicleType}'; state.ruangPassModal = true; render();" class="p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                      <div class="text-[11px] font-bold text-emerald-900">★ Hemat dengan ${planForVeh.name} (${formatIDR(planForVeh.price)}/30 hr)</div>
+                      <div class="text-[10px] text-emerald-700">Patokan 6 jam/hari • Bebas Booking Fee ${formatIDR(currentBookingFee)} &amp; fleksibel pindah garasi</div>
+                    </div>
+                    <span class="px-2 py-1 bg-emerald-600 text-white text-[10px] font-bold rounded-lg shrink-0">Aktifkan</span>
+                  </div>
+                `}
+              `}
             </div>
 
             <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/80 space-y-2">
@@ -2188,13 +2269,13 @@ function renderCheckout() {
             <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/80 space-y-2.5">
               <div class="flex justify-between items-center">
                 <label class="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">3. Rencana Durasi Parkir</label>
-                <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${state.plannedDuration <= 3 ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-800'}">${state.plannedDuration <= 3 ? 'Paket Flat 1–3 Jam' : `Rencana Ekstra +${estExtraHours} Jam`}</span>
+                <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${state.plannedDuration <= freeHoursLimit ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-800'}">${state.plannedDuration <= freeHoursLimit ? (usingRuangPass ? 'Termasuk Paket 6 Jam/Hari' : 'Paket Flat 1–3 Jam') : `Rencana Ekstra +${estExtraHours} Jam`}</span>
               </div>
               <div class="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-200">
                 <button type="button" onclick="if(state.plannedDuration > 1){ state.plannedDuration--; render(); }" class="w-11 h-11 bg-white rounded-lg flex items-center justify-center font-bold text-slate-700 border border-slate-200 cursor-pointer">${Icons.minus}</button>
                 <div class="text-center">
                   <div class="flex items-baseline justify-center gap-1"><span class="text-2xl font-black text-slate-900 font-mono">${state.plannedDuration}</span><span class="text-xs font-semibold text-slate-500">Jam</span></div>
-                  <div class="text-[10px] text-slate-400">${state.plannedDuration <= 3 ? 'Lunas dengan deposit flat 1–3 jam' : `Estimasi overstay +${formatIDR(estExtraCost)} (saat keluar)`}</div>
+                  <div class="text-[10px] text-slate-400">${state.plannedDuration <= freeHoursLimit ? (usingRuangPass ? 'Lunas dengan sesi Membership (≤6 jam)' : 'Lunas dengan deposit flat 1–3 jam') : `Estimasi overstay +${formatIDR(estExtraCost)} (saat keluar)`}</div>
                 </div>
                 <button type="button" onclick="if(state.plannedDuration < 12){ state.plannedDuration++; render(); }" class="w-11 h-11 bg-white rounded-lg flex items-center justify-center font-bold text-slate-700 border border-slate-200 cursor-pointer">${Icons.plus}</button>
               </div>
@@ -2208,11 +2289,11 @@ function renderCheckout() {
               ${usingRuangPass ? `
                 <div class="p-3.5 rounded-xl border border-emerald-500 bg-emerald-50 space-y-1.5">
                   <div class="flex items-center justify-between">
-                    <span class="font-bold text-xs text-emerald-950">★ Kuota Langganan RuangPass</span>
+                    <span class="font-bold text-xs text-emerald-950">★ ${planForVeh.name} (30 Hari)</span>
                     <span class="px-2 py-0.5 bg-emerald-600 text-white text-[10px] font-bold rounded-lg">Rp 0 Sekarang</span>
                   </div>
                   <p class="text-[11px] text-emerald-800 leading-relaxed">
-                    Memotong <strong>1 kuota motor</strong> (sisa setelah transaksi: <strong>${Math.max(0, state.ruangPass.remainingQuota - 1)}/${state.ruangPass.totalQuota}</strong>). Bebas Booking Fee Rp 1.000. Overstay &gt; 3 jam tetap +Rp 1.000/jam.
+                    Memotong <strong>1 sesi harian</strong> (sisa setelah transaksi: <strong>${Math.max(0, activePass.remainingQuota - 1)}/${activePass.totalQuota}</strong>). Bebas Booking Fee ${formatIDR(currentBookingFee)} &amp; patokan <strong>6 jam/hari</strong>. Overstay &gt; 6 jam +Rp 1.000/jam.
                   </p>
                   <button type="button" onclick="state.useRuangPassCheckout = false; render();" class="text-[10px] font-semibold text-emerald-700 underline cursor-pointer">Bayar reguler pakai Saldo / Midtrans saja</button>
                 </div>
@@ -2247,15 +2328,15 @@ function renderCheckout() {
                   <input id="checkout-promo-input" type="text" value="${state.promoCode}" placeholder="Kode: HEMAT1K" class="flex-1 h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-semibold uppercase">
                   <button type="button" onclick="applyPromoCode()" class="px-4 h-10 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold cursor-pointer">Terapkan</button>
                 </div>
-                ${state.discountAmount > 0 ? `<div class="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">${Icons.check} <span>Bebas Booking Fee Rp 1.000 diterapkan.</span></div>` : ''}
+                ${promoApplied ? `<div class="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">${Icons.check} <span>Bebas Booking Fee ${formatIDR(currentBookingFee)} diterapkan.</span></div>` : ''}
               </div>
             ` : ''}
 
             <div class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 space-y-2.5 text-xs">
               <span class="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Rincian Pembayaran Transparan</span>
-              <div class="flex justify-between text-slate-600"><span>Deposit Tarif Parkir (Flat 1–3 Jam):</span><span class="font-bold text-slate-900">${usingRuangPass ? '1 Kuota RuangPass' : formatIDR(baseDeposit)}</span></div>
-              <div class="flex justify-between text-slate-600"><span>Booking Fee:</span><span class="font-bold ${effectivePlatformFee === 0 ? 'text-emerald-600' : 'text-slate-900'}">${effectivePlatformFee === 0 ? '<span class="line-through text-slate-400 font-normal mr-1">Rp 1.000</span>Rp 0' : formatIDR(effectivePlatformFee)}</span></div>
-              <div class="flex justify-between text-slate-600"><span>Estimasi Overstay (${estExtraHours} Jam x Rp 1.000):</span><span class="font-medium text-slate-400">${estExtraCost > 0 ? `Est. +${formatIDR(estExtraCost)}` : 'Rp 0'}</span></div>
+              <div class="flex justify-between text-slate-600"><span>${usingRuangPass ? 'Tarif Parkir (Patokan 6 Jam/Hari):' : 'Deposit Tarif Parkir (Flat 1–3 Jam):'}</span><span class="font-bold text-slate-900">${usingRuangPass ? `1 Sesi ${planForVeh.name}` : formatIDR(baseDeposit)}</span></div>
+              <div class="flex justify-between text-slate-600"><span>Booking Fee (${state.vehicleType === 'MOBIL' ? 'Mobil' : 'Motor'}):</span><span class="font-bold ${effectivePlatformFee === 0 ? 'text-emerald-600' : 'text-slate-900'}">${effectivePlatformFee === 0 ? `<span class="line-through text-slate-400 font-normal mr-1">${formatIDR(currentBookingFee)}</span>Rp 0` : formatIDR(effectivePlatformFee)}</span></div>
+              <div class="flex justify-between text-slate-600"><span>Estimasi Overstay (&gt;${freeHoursLimit}j: ${estExtraHours} Jam x Rp 1.000):</span><span class="font-medium text-slate-400">${estExtraCost > 0 ? `Est. +${formatIDR(estExtraCost)}` : 'Rp 0'}</span></div>
               <div class="pt-3 border-t border-slate-100 flex justify-between items-baseline">
                 <div>
                   <div class="font-bold text-slate-900 text-sm">Total Bayar Sekarang</div>
@@ -2265,7 +2346,7 @@ function renderCheckout() {
               </div>
               ${!mob ? `
                 <button onclick="handleBookingPayment(${usingRuangPass})" class="mt-2 h-12 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-sm transition shadow-md flex items-center justify-center gap-2 cursor-pointer">
-                  <span>${usingRuangPass ? 'Konfirmasi (1 Kuota RuangPass)' : `Bayar Sekarang (${formatIDR(finalPayNow)})`}</span><span>${Icons.arrowRight}</span>
+                  <span>${usingRuangPass ? `Konfirmasi (1 Sesi ${planForVeh.name})` : `Bayar Sekarang (${formatIDR(finalPayNow)})`}</span><span>${Icons.arrowRight}</span>
                 </button>
               ` : ''}
             </div>
@@ -2276,7 +2357,7 @@ function renderCheckout() {
       ${mob ? `
         <div class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white/95 backdrop-blur-md border-t border-slate-200 p-4 z-40 shadow-lg">
           <button onclick="handleBookingPayment(${usingRuangPass})" class="h-14 min-h-[54px] w-full bg-slate-900 hover:bg-black text-white rounded-2xl font-bold text-base transition shadow-md flex items-center justify-center gap-2.5 cursor-pointer">
-            <span>${usingRuangPass ? 'Konfirmasi (1 Kuota RuangPass)' : `Bayar Sekarang (${formatIDR(finalPayNow)})`}</span><span>${Icons.arrowRight}</span>
+            <span>${usingRuangPass ? `Konfirmasi (1 Sesi ${planForVeh.name})` : `Bayar Sekarang (${formatIDR(finalPayNow)})`}</span><span>${Icons.arrowRight}</span>
           </button>
         </div>
       ` : ''}
@@ -2408,7 +2489,7 @@ function renderTicket() {
 
             <div class="text-lg font-black text-slate-900 mt-4 tracking-tight">[${ticket.vehicle}] ${ticket.plate}</div>
             <div class="text-xs text-slate-500 font-medium mt-0.5">${ticket.spotName} • ${ticket.slot}</div>
-            ${ticket.usedRuangPass ? `<div class="inline-flex items-center gap-1 mt-2 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800"><span>★ Tiket RuangPass (1 Kuota Motor • Bebas Booking Fee Rp 1.000)</span></div>` : ''}
+            ${ticket.usedRuangPass ? `<div class="inline-flex items-center gap-1 mt-2 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800"><span>★ Tiket Membership ${ticket.vehicle === 'MOBIL' ? 'Mobil' : 'Motor'} (Maks. 6 Jam • Bebas Booking Fee)</span></div>` : ''}
 
             <div class="bg-slate-50 p-3.5 rounded-2xl border border-slate-100 mt-4">
               <div class="flex items-center justify-between text-[11px] text-slate-400 font-semibold uppercase tracking-wide">
@@ -2417,7 +2498,7 @@ function renderTicket() {
               </div>
               <div id="ticket-live-timer" class="text-3xl font-black ${isWaiting ? 'text-slate-400' : (isFinished ? 'text-emerald-700' : 'text-slate-900')} font-mono tracking-widest mt-1.5">${isFinished ? (ticket.elapsedSec > 0 ? formatDuration(ticket.elapsedSec) : escHtml(ticket.duration)) : formatDuration(state.parkingSecondsElapsed)}</div>
               <div class="mt-2 pt-2 border-t border-slate-200 flex justify-between text-[11px] text-slate-500">
-                <span>Batas Kuota Flat:</span><span class="font-bold text-emerald-700">03:00:00 (Flat 3 Jam)</span>
+                <span>${ticket.usedRuangPass ? 'Batas Harian Membership:' : 'Batas Kuota Flat:'}</span><span class="font-bold text-emerald-700">${ticket.usedRuangPass ? '06:00:00 (Patokan 6 Jam)' : '03:00:00 (Flat 3 Jam)'}</span>
               </div>
             </div>
           </div>
@@ -3404,7 +3485,7 @@ function renderAttendant() {
               <button onclick="refreshAllData().then(() => { render(); showToast('Data pos disegarkan.'); })" class="text-xs font-semibold text-emerald-600 hover:underline cursor-pointer shrink-0">Segarkan</button>
             </div>
             ${!pos ? `<div class="p-6 text-center text-xs text-slate-400">Pilih Pos Jaga aktif untuk melihat antrean &amp; kendaraan di lokasi tersebut.</div>` : (state.parkedVehicles.length === 0 ? `<div class="p-6 text-center text-xs text-slate-400">Belum ada kendaraan aktif maupun antrean di <strong>${escHtml(pos.shortName)}</strong> saat ini.</div>` : state.parkedVehicles.map((v, i) => {
-    const isOver = v.status === 'ACTIVE' && (v.elapsedSec || 0) > 10800;
+    const isOver = v.status === 'ACTIVE' && (v.elapsedSec || 0) > (v.usedRuangPass ? 21600 : 10800);
     return `
                 <div class="p-3.5 rounded-2xl ${isOver ? 'bg-amber-50/70 border-amber-300' : 'bg-slate-50 border-slate-200/80'} border flex items-center justify-between gap-2">
                   <div class="min-w-0">
@@ -3668,13 +3749,13 @@ function renderProfile() {
             ${u.role === 'DRIVER' ? `
               <div onclick="state.ruangPassModal = true; render();" class="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center justify-between gap-3 cursor-pointer">
                 <div>
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-xs font-black text-emerald-900">★ Langganan RuangPass</span>
-                    <span class="px-1.5 py-0.5 text-[9px] font-bold rounded ${state.ruangPass.active ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-800 border border-emerald-200'}">${state.ruangPass.active ? `Sisa ${state.ruangPass.remainingQuota}/${state.ruangPass.totalQuota}` : 'Rp 50.000/bln'}</span>
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-xs font-black text-emerald-900">★ Membership Bulanan</span>
+                    <span class="px-1.5 py-0.5 text-[9px] font-bold rounded ${(getActiveMembership('MOTOR').active || getActiveMembership('MOBIL').active) ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-800 border border-emerald-200'}">${getMembershipBadgeText(false)}</span>
                   </div>
-                  <p class="text-[10px] text-emerald-800 mt-1">${state.ruangPass.active ? `Aktif s/d ${state.ruangPass.validUntil}` : 'Hemat 20x parkir motor (Rp 2.500/parkir).'}</p>
+                  <p class="text-[10px] text-emerald-800 mt-1">Motor Rp 210.000/30 hr • Mobil Rp 430.000/30 hr (patokan 6 jam/hari, bebas Booking Fee).</p>
                 </div>
-                <span class="px-2.5 py-1.5 bg-emerald-600 text-white rounded-xl text-[10px] font-bold shrink-0">${state.ruangPass.active ? 'Detail' : 'Beli'}</span>
+                <span class="px-2.5 py-1.5 bg-emerald-600 text-white rounded-xl text-[10px] font-bold shrink-0">${(getActiveMembership('MOTOR').active || getActiveMembership('MOBIL').active) ? 'Detail' : 'Beli'}</span>
               </div>
             ` : ''}
 
@@ -3867,19 +3948,23 @@ async function handleCheckoutSettlement(overstayPaymentMethod = 'AUTO_SALDO') {
 function renderOverstayModal() {
   if (!state.overstayModal || !state.overstayTargetBooking) return '';
   const b = state.overstayTargetBooking;
-  const baseTariff = typeof b.baseParkingTariff === 'number' ? b.baseParkingTariff : getBaseDepositPrice(b.vehicleKind || 'MOBIL');
-  const feeApplied = typeof b.platformFee === 'number' ? b.platformFee : (b.usedRuangPass ? 0 : PLATFORM_FEE);
+  const vehKind = String(b.vehicleKind || 'MOBIL').toUpperCase() === 'MOTOR' ? 'MOTOR' : 'MOBIL';
+  const baseTariff = typeof b.baseParkingTariff === 'number' ? b.baseParkingTariff : getBaseDepositPrice(vehKind);
+  const feeApplied = typeof b.platformFee === 'number' ? b.platformFee : (b.usedRuangPass ? 0 : getBookingFee(vehKind));
+  const freeHours = b.usedRuangPass ? 6 : 3;
+  const freeSec = freeHours * 3600;
 
   const sec = b.elapsedSec || 0;
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const actualDurationText = (h > 0 || m > 0) ? `${h}j ${m}m` : '< 1 Menit';
-  const overstayHours = sec > 10800 ? Math.ceil((sec - 10800) / 3600) : 0;
+  const overstayHours = sec > freeSec ? Math.ceil((sec - freeSec) / 3600) : 0;
   const fineAmount = overstayHours * 1000;
   const isOverstay = overstayHours > 0;
   const driverBalLow = isOverstay && typeof b.driverBalance === 'number' && b.driverBalance < fineAmount;
 
-  const split = calculateTransactionBreakdown(baseTariff, fineAmount, feeApplied, !!b.usedRuangPass);
+  const split = calculateTransactionBreakdown(baseTariff, fineAmount, feeApplied, !!b.usedRuangPass, vehKind);
+  const plan = getMembershipPlan(vehKind);
 
   return `
     <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -3887,26 +3972,26 @@ function renderOverstayModal() {
         <button type="button" onclick="state.overstayModal = false; state.overstayInsufficientInfo = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
         <div class="${isOverstay ? 'bg-amber-50 text-amber-600' : 'bg-emerald-50 text-emerald-700'} p-3 rounded-2xl w-fit mx-auto mb-2">${isOverstay ? Icons.clock : Icons.check}</div>
         <h3 class="text-base font-bold text-slate-900">Settlement Check-Out (#${escHtml(b.code)})</h3>
-        <p class="text-xs text-slate-500 mt-0.5">${escHtml(b.plate)} • ${escHtml(b.slot)} • ${escHtml(b.spotShort || b.spotName || '')}</p>
+        <p class="text-xs text-slate-500 mt-0.5">[${vehKind}] ${escHtml(b.plate)} • ${escHtml(b.slot)} • ${escHtml(b.spotShort || b.spotName || '')}</p>
 
         <div class="mt-3 space-y-1.5 text-xs text-left bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
-          <div class="flex justify-between"><span class="text-slate-500">Tarif Parkir Awal (Flat 1–3 Jam):</span><span class="font-bold text-slate-800">${split.usedRuangPass ? '1 Kuota RuangPass' : formatIDR(split.baseParkingTariff)}</span></div>
-          <div class="flex justify-between"><span class="text-slate-500">Durasi Aktual Argometer:</span><span class="font-bold ${isOverstay ? 'text-amber-600' : 'text-emerald-600'}">${actualDurationText} ${isOverstay ? `(+${overstayHours} Jam)` : '(Flat)'}</span></div>
-          <div class="flex justify-between"><span class="text-slate-500">Biaya Overstay (&gt;3 Jam):</span><span class="font-bold ${isOverstay ? 'text-amber-600' : 'text-slate-800'}">${formatIDR(split.overstayFee)}</span></div>
-          <div class="flex justify-between"><span class="text-slate-500">Booking Fee:</span><span class="font-bold text-slate-800">${formatIDR(split.platformFee)}</span></div>
+          <div class="flex justify-between"><span class="text-slate-500">${split.usedRuangPass ? `Tarif Awal (${plan.name}):` : 'Tarif Parkir Awal (Flat 1–3 Jam):'}</span><span class="font-bold text-slate-800">${split.usedRuangPass ? '1 Sesi (Maks. 6j)' : formatIDR(split.baseParkingTariff)}</span></div>
+          <div class="flex justify-between"><span class="text-slate-500">Durasi Aktual Argometer:</span><span class="font-bold ${isOverstay ? 'text-amber-600' : 'text-emerald-600'}">${actualDurationText} ${isOverstay ? `(+${overstayHours} Jam)` : (split.usedRuangPass ? '(Paket 6j)' : '(Flat)')}</span></div>
+          <div class="flex justify-between"><span class="text-slate-500">Biaya Overstay (&gt;${freeHours} Jam):</span><span class="font-bold ${isOverstay ? 'text-amber-600' : 'text-slate-800'}">${formatIDR(split.overstayFee)}</span></div>
+          <div class="flex justify-between"><span class="text-slate-500">Booking Fee (${vehKind === 'MOBIL' ? 'Mobil' : 'Motor'}):</span><span class="font-bold text-slate-800">${formatIDR(split.platformFee)}</span></div>
           <div class="pt-2 border-t border-slate-200 flex justify-between items-center">
             <span class="font-bold text-slate-900">Total Bayar Pengendara:</span>
-            <span class="font-black text-sm text-slate-900">${split.usedRuangPass ? `1 Kuota + ${formatIDR(split.totalUserPaid)}` : formatIDR(split.totalUserPaid)}</span>
+            <span class="font-black text-sm text-slate-900">${split.usedRuangPass ? `1 Sesi + ${formatIDR(split.totalUserPaid)}` : formatIDR(split.totalUserPaid)}</span>
           </div>
         </div>
 
         <div class="my-3 p-3 bg-emerald-50/70 rounded-2xl border border-emerald-200 text-left text-[11px] space-y-1">
           <div class="font-bold text-emerald-950 text-[10px] uppercase">
-            ${split.usedRuangPass ? 'Alokasi Pool RuangPass 40:30:30 (+ Overstay):' : 'Alokasi Bagi Hasil 40:30:30 + Booking Fee:'}
+            ${split.usedRuangPass ? `Alokasi Pool ${plan.name} 40:30:30 (+ Overstay):` : 'Alokasi Bagi Hasil 40:30:30 + Booking Fee:'}
           </div>
-          <div class="flex justify-between text-slate-700"><span>• ${split.usedRuangPass ? 'Pemilik Lahan (Pool Rp 1.000 + 40% ov)' : 'Pemilik Lahan (40%)'}:</span><span class="font-bold text-slate-900">${formatIDR(split.shareLandowner)}</span></div>
-          <div class="flex justify-between text-slate-700"><span>• ${split.usedRuangPass ? 'Mitra Jukir (Pool Rp 750 + 30% ov)' : 'Mitra Jukir (30%)'}:</span><span class="font-bold text-slate-900">${formatIDR(split.shareJukir)}</span></div>
-          <div class="flex justify-between text-emerald-900"><span>• ${split.usedRuangPass ? 'Platform (Margin Paket + 30% ov)' : 'Platform (30% + Booking Fee)'}:</span><span class="font-black text-emerald-800">${formatIDR(split.sharePlatformTotal)}</span></div>
+          <div class="flex justify-between text-slate-700"><span>• ${split.usedRuangPass ? `Pemilik Lahan (Pool ${formatIDR(plan.landownerPerUse)} + 40% ov)` : 'Pemilik Lahan (40%)'}:</span><span class="font-bold text-slate-900">${formatIDR(split.shareLandowner)}</span></div>
+          <div class="flex justify-between text-slate-700"><span>• ${split.usedRuangPass ? `Mitra Jukir (Pool ${formatIDR(plan.jukirPerUse)} + 30% ov)` : 'Mitra Jukir (30%)'}:</span><span class="font-bold text-slate-900">${formatIDR(split.shareJukir)}</span></div>
+          <div class="flex justify-between text-emerald-900"><span>• ${split.usedRuangPass ? 'Platform (Margin Paket + 30% ov)' : `Platform (30% + Booking Fee ${formatIDR(split.platformFee)})`}:</span><span class="font-black text-emerald-800">${formatIDR(split.sharePlatformTotal)}</span></div>
         </div>
 
         ${(driverBalLow || state.overstayInsufficientInfo) ? `
@@ -4012,13 +4097,18 @@ function renderWithdrawModal() {
   `;
 }
 
-async function purchaseRuangPass(method) {
+async function purchaseRuangPass(method, vehicleType = null) {
   if (state.isBusy) return;
+  const vt = String(vehicleType || state.ruangPassModalPlan || 'MOTOR').toUpperCase() === 'MOBIL' ? 'MOBIL' : 'MOTOR';
   state.isBusy = true;
   try {
-    const res = await apiRequest('./api/wallet.php?action=buy_ruangpass', { method: 'POST', body: { payment_method: method } });
+    const res = await apiRequest('./api/wallet.php?action=buy_ruangpass', {
+      method: 'POST',
+      body: { payment_method: method, vehicle_type: vt }
+    });
     state.ruangPassModal = false;
-    if (state.vehicleType === 'MOTOR') state.useRuangPassCheckout = true;
+    state.vehicleType = vt;
+    state.useRuangPassCheckout = true;
     await refreshAllData();
     lastSyncFingerprint = buildLiveSyncFingerprint();
     notifyCrossTabMutation('ruangpass');
@@ -4029,62 +4119,87 @@ async function purchaseRuangPass(method) {
   } finally { state.isBusy = false; }
 }
 
-function useRuangPassNow() {
+function useRuangPassNow(vehicleType = null) {
+  const vt = String(vehicleType || state.ruangPassModalPlan || 'MOTOR').toUpperCase() === 'MOBIL' ? 'MOBIL' : 'MOTOR';
   state.ruangPassModal = false;
-  state.activeFilter = 'Motor';
-  state.vehicleType = 'MOTOR';
+  state.activeFilter = vt === 'MOBIL' ? 'Mobil' : 'Motor';
+  state.vehicleType = vt;
   state.useRuangPassCheckout = true;
   if (state.currentScreen === 'CHECKOUT') {
     render();
   } else {
     setScreen('HOME');
   }
-  showToast('Filter Motor & Kuota RuangPass diaktifkan! Pilih garasi lalu lanjut Reservasi.');
+  showToast(`Filter ${vt === 'MOBIL' ? 'Mobil' : 'Motor'} & Membership diaktifkan! Pilih garasi lalu lanjut Reservasi.`);
 }
 
 function renderRuangPassModal() {
   if (!state.ruangPassModal) return '';
-  const active = state.ruangPass.active;
+  const selType = state.ruangPassModalPlan === 'MOBIL' ? 'MOBIL' : 'MOTOR';
+  const plan = getMembershipPlan(selType);
+  const sub = getActiveMembership(selType);
+  const active = sub.active;
+  const bookingFeeRef = getBookingFee(selType);
+  const baseDayRate = selType === 'MOBIL' ? 'Rp 13.000/6j × 30 hr' : 'Rp 6.000/6j × 30 hr';
   return `
     <div class="fixed inset-0 bg-slate-900/65 backdrop-blur-sm z-50 flex items-center justify-center p-4">
       <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative max-h-[90vh] overflow-y-auto">
         <button onclick="state.ruangPassModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
-        <span class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">Langganan Bulanan Motor</span>
-        <h3 class="text-lg font-black text-slate-900 mt-1.5">RuangPass — 20x Parkir Motor</h3>
-        <div class="mt-3 p-4 bg-slate-900 text-white rounded-2xl flex items-center justify-between">
-          <div>
-            <div class="text-[10px] text-emerald-400 font-semibold uppercase">Harga Paket / 30 Hari</div>
-            <div class="text-2xl font-black mt-0.5">Rp 50.000</div>
-            <div class="text-[11px] text-slate-300 mt-0.5">Setara <strong>Rp 2.500 / parkir</strong> (hemat Rp 1.500/x)</div>
-          </div>
-          <div class="text-right"><div class="text-xl font-black text-emerald-400">20x</div><div class="text-[9px] text-slate-400">Kuota Motor</div></div>
+        <span class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">Membership Bulanan • 30 Hari</span>
+        <h3 class="text-lg font-black text-slate-900 mt-1.5">Paket Langganan RuangParkir</h3>
+
+        <!-- Selector 2 Paket: Motor Rp210.000 & Mobil Rp430.000 -->
+        <div class="grid grid-cols-2 gap-2 mt-3">
+          <button type="button" onclick="state.ruangPassModalPlan = 'MOTOR'; render();" class="p-2.5 rounded-xl border text-left transition cursor-pointer ${selType === 'MOTOR' ? 'bg-slate-900 text-white border-slate-900 shadow-xs' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'}">
+            <div class="text-[10px] font-bold uppercase ${selType === 'MOTOR' ? 'text-emerald-400' : 'text-slate-400'}">Motor</div>
+            <div class="text-sm font-black mt-0.5">Rp 210.000</div>
+            <div class="text-[10px] ${selType === 'MOTOR' ? 'text-slate-300' : 'text-slate-500'}">30 Hari • 6j/hari ${getActiveMembership('MOTOR').active ? '✓' : ''}</div>
+          </button>
+          <button type="button" onclick="state.ruangPassModalPlan = 'MOBIL'; render();" class="p-2.5 rounded-xl border text-left transition cursor-pointer ${selType === 'MOBIL' ? 'bg-slate-900 text-white border-slate-900 shadow-xs' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'}">
+            <div class="text-[10px] font-bold uppercase ${selType === 'MOBIL' ? 'text-emerald-400' : 'text-slate-400'}">Mobil</div>
+            <div class="text-sm font-black mt-0.5">Rp 430.000</div>
+            <div class="text-[10px] ${selType === 'MOBIL' ? 'text-slate-300' : 'text-slate-500'}">30 Hari • 6j/hari ${getActiveMembership('MOBIL').active ? '✓' : ''}</div>
+          </button>
         </div>
+
+        <div class="mt-3 p-4 bg-slate-900 text-white rounded-2xl flex items-center justify-between gap-2">
+          <div>
+            <div class="text-[10px] text-emerald-400 font-semibold uppercase">${plan.name} / 30 Hari</div>
+            <div class="text-2xl font-black mt-0.5">${formatIDR(plan.price)}</div>
+            <div class="text-[10px] text-slate-300 mt-0.5">Patokan <strong>6 jam/hari</strong> • Bebas Booking Fee ${formatIDR(bookingFeeRef)}</div>
+          </div>
+          <div class="text-right shrink-0"><div class="text-xl font-black text-emerald-400">30x</div><div class="text-[9px] text-slate-400">Sesi Harian</div></div>
+        </div>
+
         ${active ? `
           <div class="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl space-y-2 text-xs">
             <div class="flex items-center justify-between">
-              <span class="font-bold text-emerald-900">Aktif s/d ${state.ruangPass.validUntil}</span>
-              <span class="font-black text-emerald-700">${state.ruangPass.remainingQuota}/${state.ruangPass.totalQuota} Kuota</span>
+              <span class="font-bold text-emerald-900">Aktif s/d ${sub.validUntil}</span>
+              <span class="font-black text-emerald-700">${sub.remainingQuota}/${sub.totalQuota} Sesi</span>
             </div>
-            <button onclick="useRuangPassNow()" class="h-10 w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-xs">
-              ★ Gunakan RuangPass Sekarang → Cari Parkir Motor
+            <button onclick="useRuangPassNow('${selType}')" class="h-10 w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-xs">
+              ★ Gunakan ${plan.name} Sekarang → Cari Parkir
             </button>
           </div>
         ` : ''}
+
         <div class="mt-3 p-3 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] space-y-1.5 text-slate-600">
-          <div class="font-bold text-slate-800 text-[10px] uppercase">Cara Kerja &amp; Keterkaitan RuangPass:</div>
-          <div>• <strong>Saat Checkout Motor:</strong> Rp 0 di kasir (potong 1 kuota, bebas Booking Fee Rp 1.000) untuk flat 1–3 jam.</div>
-          <div>• <strong>Overstay &gt; 3 Jam:</strong> Tetap dikenakan +Rp 1.000/jam saat Check-Out Jukir.</div>
-          <div>• <strong>Batal sebelum Check-In:</strong> Kuota otomatis kembali (+1).</div>
+          <div class="font-bold text-slate-800 text-[10px] uppercase">Rincian Paket &amp; Alokasi 40:30:30:</div>
+          <div class="flex justify-between"><span>• Bundel Parkir (${baseDayRate}):</span><strong>${formatIDR(plan.baseBundle)}</strong></div>
+          <div class="flex justify-between"><span>• Biaya Member + Layanan (Platform):</span><strong>${formatIDR(plan.memberFee + plan.serviceFee)}</strong></div>
           <div class="pt-1.5 border-t border-slate-200 space-y-0.5">
-            <div class="font-bold text-slate-700 text-[10px] uppercase">Alokasi Dana Paket 40:30:30 (Rp 50.000):</div>
-            <div class="flex justify-between"><span>• Pool Pemilik Lahan (40% — Rp 1.000/x):</span><strong>Rp 20.000</strong></div>
-            <div class="flex justify-between"><span>• Pool Juru Parkir (30% — Rp 750/x):</span><strong>Rp 15.000</strong></div>
-            <div class="flex justify-between text-emerald-800"><span>• Margin Platform (30% — Rp 750/x):</span><strong>Rp 15.000</strong></div>
+            <div class="flex justify-between"><span>• Pool Pemilik (40% — ${formatIDR(plan.landownerPerUse)}/sesi):</span><strong>${formatIDR(plan.landownerPool)}</strong></div>
+            <div class="flex justify-between"><span>• Pool Jukir (30% — ${formatIDR(plan.jukirPerUse)}/sesi):</span><strong>${formatIDR(plan.jukirPool)}</strong></div>
+            <div class="flex justify-between text-emerald-800"><span>• Total Platform (30% + Member/Layanan):</span><strong>${formatIDR(plan.platformMargin)}</strong></div>
+          </div>
+          <div class="pt-1.5 border-t border-slate-200 text-[10px] text-slate-500">
+            Mencakup hingga <strong>6 jam/hari</strong> tanpa overstay, bebas pindah garasi mitra. Overstay &gt; 6 jam +Rp 1.000/jam.
           </div>
         </div>
+
         <div class="mt-4 space-y-2">
-          <button onclick="purchaseRuangPass('SALDO')" class="h-11 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs cursor-pointer">${active ? 'Perpanjang +20 Kuota (Saldo RuangPay)' : 'Aktifkan — Saldo RuangPay (Rp 50.000)'}</button>
-          <button onclick="startMidtransPayment('RUANGPASS', {})" class="h-10 w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs cursor-pointer">Bayar via Midtrans Snap (QRIS / VA — Rp 50.000)</button>
+          <button onclick="purchaseRuangPass('SALDO', '${selType}')" class="h-11 w-full bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs cursor-pointer">${active ? `Perpanjang +30 Sesi (Saldo RuangPay — ${formatIDR(plan.price)})` : `Aktifkan via Saldo RuangPay (${formatIDR(plan.price)})`}</button>
+          <button onclick="startMidtransPayment('RUANGPASS', { vehicle_type: '${selType}' })" class="h-10 w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs cursor-pointer">Bayar via Midtrans Snap (QRIS / VA — ${formatIDR(plan.price)})</button>
         </div>
       </div>
     </div>
@@ -4184,10 +4299,10 @@ function renderFaqModal() {
         <button onclick="state.faqModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
         <h3 class="text-base font-bold text-slate-900">Ketentuan &amp; Alur RuangParkir</h3>
         <div class="space-y-2.5 mt-4 text-xs text-slate-700">
-          <div class="p-3 bg-slate-50 rounded-xl border border-slate-100"><div class="font-bold text-slate-900">1. Tarif Flat 1–3 Jam + Booking Fee Rp 1.000</div><div class="text-[11px] text-slate-500 mt-1">Motor Rp 3.000, Mobil Rp 8.000 (flat 1–3 jam) + Booking Fee Rp 1.000. Tidak ada refund bila keluar &lt; 3 jam.</div></div>
-          <div class="p-3 bg-slate-50 rounded-xl border border-slate-100"><div class="font-bold text-slate-900">2. Argometer Server &amp; Overstay</div><div class="text-[11px] text-slate-500 mt-1">Argometer dimulai saat Jukir Scan Masuk. Overstay &gt; 3 jam dikenakan +Rp 1.000/jam (dibulatkan ke atas).</div></div>
-          <div class="p-3 bg-slate-50 rounded-xl border border-slate-100"><div class="font-bold text-slate-900">3. Bagi Hasil 40% : 30% : 30%</div><div class="text-[11px] text-slate-500 mt-1">Pemilik Lahan 40%, Juru Parkir 30%, Platform 30% (+ Booking Fee Rp 1.000).</div></div>
-          <div class="p-3 bg-emerald-50 rounded-xl border border-emerald-100"><div class="font-bold text-emerald-900">4. Membership RuangPass (Rp 50.000/bln)</div><div class="text-[11px] text-emerald-800 mt-1">Kuota 20x parkir motor (Rp 2.500/parkir, bebas Booking Fee). Alokasi 40:30:30: Rp 20rb Pemilik, Rp 15rb Jukir, Rp 15rb Platform.</div></div>
+          <div class="p-3 bg-slate-50 rounded-xl border border-slate-100"><div class="font-bold text-slate-900">1. Tarif Flat 1–3 Jam + Booking Fee</div><div class="text-[11px] text-slate-500 mt-1">Motor Rp 3.000 + Booking Fee Rp 1.000 (Total Rp 4.000); Mobil Rp 8.000 + Booking Fee Rp 2.000 (Total Rp 10.000). Tidak ada refund bila keluar &lt; 3 jam.</div></div>
+          <div class="p-3 bg-slate-50 rounded-xl border border-slate-100"><div class="font-bold text-slate-900">2. Argometer Server &amp; Overstay</div><div class="text-[11px] text-slate-500 mt-1">Argometer dimulai saat Jukir Scan Masuk. Overstay &gt; 3 jam (reguler) atau &gt; 6 jam (membership) dikenakan +Rp 1.000/jam.</div></div>
+          <div class="p-3 bg-slate-50 rounded-xl border border-slate-100"><div class="font-bold text-slate-900">3. Bagi Hasil 40% : 30% : 30%</div><div class="text-[11px] text-slate-500 mt-1">Tarif parkir dasar dibagi 40% Pemilik Lahan, 30% Juru Parkir, 30% Platform (+ 100% Booking Fee ke Platform).</div></div>
+          <div class="p-3 bg-emerald-50 rounded-xl border border-emerald-100"><div class="font-bold text-emerald-900">4. Membership Bulanan (30 Hari • 6 Jam/Hari)</div><div class="text-[11px] text-emerald-800 mt-1"><strong>Motor Rp 210.000</strong> (bundel Rp 180rb + member/layanan Rp 30rb) &amp; <strong>Mobil Rp 430.000</strong> (bundel Rp 390rb + member/layanan Rp 40rb). Bebas Booking Fee harian &amp; alokasi 40:30:30.</div></div>
         </div>
         <button onclick="state.faqModal = false; render();" class="mt-4 h-11 w-full bg-slate-900 text-white rounded-xl text-xs font-semibold cursor-pointer">Tutup</button>
       </div>

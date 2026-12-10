@@ -164,20 +164,20 @@ try {
         $balance = (int)$uRow['wallet_balance'];
 
         $ruangPassId = null;
-        $platformFee = RP_PLATFORM_FEE;
+        $platformFee = getBookingFee($vehicleType);
         $appliedPromo = null;
 
-        if ($useRuangPass && $vehicleType === 'MOTOR') {
+        if ($useRuangPass) {
             $rpStmt = $pdo->prepare(
                 "SELECT * FROM ruangpass_subscriptions
-                 WHERE user_id = ? AND status = 'ACTIVE' AND remaining_quota > 0 AND expires_at >= NOW()
+                 WHERE user_id = ? AND vehicle_type = ? AND status = 'ACTIVE' AND remaining_quota > 0 AND expires_at >= NOW()
                  ORDER BY id DESC LIMIT 1 FOR UPDATE"
             );
-            $rpStmt->execute([$user['id']]);
+            $rpStmt->execute([$user['id'], $vehicleType]);
             $rp = $rpStmt->fetch();
             if (!$rp) {
                 $pdo->rollBack();
-                jsonResponse(['ok' => false, 'message' => 'Kuota RuangPass aktif tidak tersedia.'], 409);
+                jsonResponse(['ok' => false, 'message' => 'Kuota Membership ' . ($vehicleType === 'MOBIL' ? 'Mobil' : 'Motor') . ' aktif tidak tersedia.'], 409);
             }
             $ruangPassId = (int)$rp['id'];
             $newQuota = (int)$rp['remaining_quota'] - 1;
@@ -269,7 +269,7 @@ try {
             'booking_code'   => $bookingCode,
             'wallet_balance' => $balance,
             'message'        => $useRuangPass
-                ? '1 Kuota RuangPass terpakai. E-Tiket #' . $bookingCode . ' aktif!'
+                ? '1 Sesi Membership ' . ($vehicleType === 'MOBIL' ? 'Mobil' : 'Motor') . ' terpakai (maks. 6 jam, Rp0). E-Tiket #' . $bookingCode . ' aktif!'
                 : 'Pembayaran Rp ' . number_format($totalNow, 0, ',', '.') . ' berhasil. E-Tiket #' . $bookingCode . ' aktif!',
         ], 201);
     }

@@ -78,15 +78,18 @@ function fulfillPaidOrder(PDO $pdo, array $order, string $paymentType): array
     }
 
     if ($purpose === 'RUANGPASS') {
+        $vehicleType = strtoupper((string)($payload['vehicle_type'] ?? 'MOTOR')) === 'MOBIL' ? 'MOBIL' : 'MOTOR';
+        $plan = getMembershipPlan($vehicleType);
+
         $rpStmt = $pdo->prepare(
-            "SELECT * FROM ruangpass_subscriptions WHERE user_id = ? AND status = 'ACTIVE' AND expires_at >= NOW() ORDER BY id DESC LIMIT 1 FOR UPDATE"
+            "SELECT * FROM ruangpass_subscriptions WHERE user_id = ? AND vehicle_type = ? AND status = 'ACTIVE' AND expires_at >= NOW() ORDER BY id DESC LIMIT 1 FOR UPDATE"
         );
-        $rpStmt->execute([$userId]);
+        $rpStmt->execute([$userId, $plan['vehicle_type']]);
         $existing = $rpStmt->fetch();
 
         if ($existing) {
-            $newRem = (int)$existing['remaining_quota'] + RP_RUANGPASS_QUOTA;
-            $newTot = (int)$existing['total_quota'] + RP_RUANGPASS_QUOTA;
+            $newRem = (int)$existing['remaining_quota'] + $plan['quota'];
+            $newTot = (int)$existing['total_quota'] + $plan['quota'];
             $newExp = date('Y-m-d H:i:s', strtotime('+30 days'));
             $pdo->prepare('UPDATE ruangpass_subscriptions SET remaining_quota = ?, total_quota = ?, expires_at = ? WHERE id = ?')
                 ->execute([$newRem, $newTot, $newExp, $existing['id']]);
@@ -95,26 +98,27 @@ function fulfillPaidOrder(PDO $pdo, array $order, string $paymentType): array
             $expires = date('Y-m-d H:i:s', strtotime('+30 days'));
             $pdo->prepare(
                 'INSERT INTO ruangpass_subscriptions
-                 (user_id, price_paid, total_quota, remaining_quota, landowner_pool, jukir_pool, platform_margin, payment_method, status, starts_at, expires_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, "QRIS", "ACTIVE", ?, ?)'
+                 (user_id, vehicle_type, price_paid, total_quota, remaining_quota, landowner_pool, jukir_pool, platform_margin, payment_method, status, starts_at, expires_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, "QRIS", "ACTIVE", ?, ?)'
             )->execute([
-                $userId, RP_RUANGPASS_PRICE, RP_RUANGPASS_QUOTA, RP_RUANGPASS_QUOTA,
-                RP_RUANGPASS_OWNER_POOL, RP_RUANGPASS_JUKIR_POOL, RP_RUANGPASS_PLATFORM,
+                $userId, $plan['vehicle_type'], $plan['price'], $plan['quota'], $plan['quota'],
+                $plan['owner_pool'], $plan['jukir_pool'], $plan['platform_margin'],
                 $starts, $expires,
             ]);
-            $newRem = RP_RUANGPASS_QUOTA;
+            $newRem = $plan['quota'];
         }
 
         $uBal = (int)$pdo->query("SELECT wallet_balance FROM users WHERE id = $userId")->fetchColumn();
-        logWalletTx($pdo, $userId, null, 'RUANGPASS_BUY', 0, $uBal, 'Aktifkan RuangPass 20x via Midtrans (' . strtoupper($paymentType ?: 'SNAP') . ' #' . $order['order_id'] . ')');
+        logWalletTx($pdo, $userId, null, 'RUANGPASS_BUY', 0, $uBal, 'Aktifkan ' . $plan['short_label'] . ' via Midtrans (' . strtoupper($paymentType ?: 'SNAP') . ' #' . $order['order_id'] . ')');
 
         $pdo->prepare("UPDATE payment_orders SET midtrans_status = 'SETTLEMENT', payment_type = ?, settled_at = NOW() WHERE id = ?")
             ->execute([$paymentType ?: 'snap', (int)$order['id']]);
 
         return [
             'purpose'         => 'RUANGPASS',
+            'vehicle_type'    => $plan['vehicle_type'],
             'remaining_quota' => $newRem,
-            'message'         => 'Pembayaran Midtrans berhasil! RuangPass aktif (' . $newRem . ' kuota motor siap dipakai).',
+            'message'         => 'Pembayaran Midtrans berhasil! ' . $plan['short_label'] . ' aktif (' . $newRem . ' sesi harian siap dipakai).',
         ];
     }
 
@@ -125,7 +129,7 @@ function fulfillPaidOrder(PDO $pdo, array $order, string $paymentType): array
     $plannedDuration = max(1, min(12, (int)($payload['planned_duration'] ?? 3)));
     $promoCode       = $payload['promo_code'] ?? null;
     $baseTariff      = (int)($payload['base_tariff'] ?? ($vehicleType === 'MOTOR' ? RP_TARIFF_MOTOR_FLAT : RP_TARIFF_MOBIL_FLAT));
-    $platformFee     = (int)($payload['platform_fee'] ?? RP_PLATFORM_FEE);
+    $platformFee     = (int)($payload['platform_fee'] ?? getBookingFee($vehicleType));
 
     $spStmt = $pdo->prepare('SELECT * FROM parking_spots WHERE id = ? FOR UPDATE');
     $spStmt->execute([$spotId]);
@@ -209,15 +213,17 @@ try {
             ]];
             $metaPayload = ['amount' => $amount];
         } elseif ($purpose === 'RUANGPASS') {
-            $amount = RP_RUANGPASS_PRICE;
-            $prefix = 'RP-PASS';
+            $vehicleType = strtoupper(trim((string)($data['vehicle_type'] ?? 'MOTOR'))) === 'MOBIL' ? 'MOBIL' : 'MOTOR';
+            $plan = getMembershipPlan($vehicleType);
+            $amount = $plan['price'];
+            $prefix = 'RP-PASS-' . $plan['vehicle_type'];
             $items = [[
-                'id'       => 'RUANGPASS-20X',
-                'price'    => RP_RUANGPASS_PRICE,
+                'id'       => 'MEMBERSHIP-' . $plan['vehicle_type'] . '-30D',
+                'price'    => $plan['price'],
                 'quantity' => 1,
-                'name'     => 'Langganan RuangPass (20x Motor / 30 Hari)',
+                'name'     => substr($plan['label'], 0, 50),
             ]];
-            $metaPayload = ['quota' => RP_RUANGPASS_QUOTA];
+            $metaPayload = ['vehicle_type' => $plan['vehicle_type'], 'quota' => $plan['quota']];
         } else {
             // BOOKING
             $spotId          = (int)($data['spot_id'] ?? 1);
@@ -261,7 +267,7 @@ try {
             }
 
             $baseTariff  = $vehicleType === 'MOBIL' ? (int)$spot['price_mobil'] : (int)$spot['price_motor'];
-            $platformFee = in_array($promoCode, ['HEMAT1K', 'DISKONPARKIR'], true) ? 0 : RP_PLATFORM_FEE;
+            $platformFee = in_array($promoCode, ['HEMAT1K', 'DISKONPARKIR'], true) ? 0 : getBookingFee($vehicleType);
             $amount      = $baseTariff + $platformFee;
             $prefix      = 'RP-BOOK';
 

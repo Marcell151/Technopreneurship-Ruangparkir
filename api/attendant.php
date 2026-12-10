@@ -400,18 +400,27 @@ try {
             jsonResponse(['ok' => false, 'message' => 'Tiket #' . $booking['booking_code'] . ' berstatus dibatalkan dan tidak dapat di-Check-Out.'], 409);
         }
 
-        // Perhitungan durasi & overstay server-side aktual (NOW() - checked_in_at)
+        // Perhitungan durasi & overstay server-side aktual (batas 3 jam Reguler / 6 jam Membership)
+        $usedRuangPass = (bool)$booking['used_ruangpass'];
+        $vehicleType   = strtoupper((string)$booking['vehicle_type']) === 'MOBIL' ? 'MOBIL' : 'MOTOR';
+        $freeHours     = $usedRuangPass ? RP_MEMBERSHIP_DAILY_HRS : RP_REGULAR_FLAT_HOURS;
+        $freeSec       = $freeHours * 3600;
+
         $overstayHours = 0;
-        $durationLabel = '< 1 Menit (Flat)';
-        if ($scenario === 'scenario_4h') {
-            $overstayHours = 1;
-            $durationLabel = '4 Jam (+1 Jam)';
-        } elseif ($scenario === 'scenario_5h') {
-            $overstayHours = 2;
-            $durationLabel = '5 Jam (+2 Jam)';
-        } elseif ($scenario === 'scenario_6h') {
-            $overstayHours = 3;
-            $durationLabel = '6 Jam (+3 Jam)';
+        $durationLabel = $usedRuangPass ? '< 1 Menit (Paket 6j)' : '< 1 Menit (Flat)';
+        $scenarioHoursMap = [
+            'scenario_4h' => 4,
+            'scenario_5h' => 5,
+            'scenario_6h' => 6,
+            'scenario_7h' => 7,
+            'scenario_8h' => 8,
+        ];
+        if (isset($scenarioHoursMap[$scenario])) {
+            $simHours = $scenarioHoursMap[$scenario];
+            $overstayHours = max(0, $simHours - $freeHours);
+            $durationLabel = $overstayHours > 0
+                ? "{$simHours} Jam (+{$overstayHours} Jam)"
+                : "{$simHours} Jam (" . ($usedRuangPass ? 'Paket 6j' : 'Flat') . ")";
         } else {
             $elapsedSec = 0;
             if (!empty($booking['checked_in_at'])) {
@@ -421,22 +430,23 @@ try {
             }
             $h = (int)floor($elapsedSec / 3600);
             $m = (int)floor(($elapsedSec % 3600) / 60);
-            if ($elapsedSec > 10800) {
-                $overstayHours = (int)ceil(($elapsedSec - 10800) / 3600);
+            if ($elapsedSec > $freeSec) {
+                $overstayHours = (int)ceil(($elapsedSec - $freeSec) / 3600);
                 $durationLabel = "{$h}j {$m}m (+{$overstayHours} Jam)";
             } else {
                 $overstayHours = 0;
-                $durationLabel = ($h > 0 || $m > 0) ? "{$h}j {$m}m (Flat)" : '< 1 Menit (Flat)';
+                $tag = $usedRuangPass ? 'Paket 6j' : 'Flat';
+                $durationLabel = ($h > 0 || $m > 0) ? "{$h}j {$m}m ({$tag})" : "< 1 Menit ({$tag})";
             }
         }
 
         $overstayFee = $overstayHours * RP_OVERSTAY_PER_HOUR;
-        $usedRuangPass = (bool)$booking['used_ruangpass'];
         $split = calculateSplitServer(
             (int)$booking['base_parking_tariff'],
             $overstayFee,
             (int)$booking['platform_fee'],
-            $usedRuangPass
+            $usedRuangPass,
+            $vehicleType
         );
 
         // Pelunasan overstay yang konsisten untuk Reguler MAUPUN RuangPass (Auto-Debit Saldo atau QRIS di Pos bila saldo kurang)
@@ -477,23 +487,25 @@ try {
         $landownerId = (int)($spot['landowner_id'] ?? getDefaultUserIdByRole($pdo, 'LANDOWNER'));
         $attendantId = (int)$user['id'];
 
-        // Kredit Pemilik Lahan (40% reguler atau Pool RuangPass Rp1.000 + 40% overstay)
+        // Kredit Pemilik Lahan (40% reguler atau Pool Membership Rp2.400 Motor / Rp5.200 Mobil + 40% overstay)
         $lStmt = $pdo->prepare('SELECT wallet_balance FROM users WHERE id = ? FOR UPDATE');
         $lStmt->execute([$landownerId]);
         $ownerNewBal = (int)$lStmt->fetchColumn() + $split['share_landowner'];
         $pdo->prepare('UPDATE users SET wallet_balance = ? WHERE id = ?')->execute([$ownerNewBal, $landownerId]);
+        $poolOwnerFmt = 'Rp' . number_format((int)($split['pool_landowner_base'] ?? 0), 0, ',', '.');
+        $poolJukirFmt = 'Rp' . number_format((int)($split['pool_jukir_base'] ?? 0), 0, ',', '.');
         $ownerTxDesc = $usedRuangPass
-            ? 'Alokasi Pool RuangPass Pemilik (Rp1.000' . ($overstayFee > 0 ? ' + 40% Overstay' : '') . ') #' . $booking['booking_code']
+            ? 'Alokasi Pool Membership ' . ucfirst(strtolower($vehicleType)) . ' Pemilik (' . $poolOwnerFmt . ($overstayFee > 0 ? ' + 40% Overstay' : '') . ') #' . $booking['booking_code']
             : 'Bagi Hasil Pemilik (40%) #' . $booking['booking_code'];
         logWalletTx($pdo, $landownerId, (int)$booking['id'], 'REVENUE_SHARE', $split['share_landowner'], $ownerNewBal, $ownerTxDesc);
 
-        // Kredit Juru Parkir (30% reguler atau Pool RuangPass Rp750 + 30% overstay)
+        // Kredit Juru Parkir (30% reguler atau Pool Membership Rp1.800 Motor / Rp3.900 Mobil + 30% overstay)
         $aStmt = $pdo->prepare('SELECT wallet_balance FROM users WHERE id = ? FOR UPDATE');
         $aStmt->execute([$attendantId]);
         $jukirNewBal = (int)$aStmt->fetchColumn() + $split['share_jukir'];
         $pdo->prepare('UPDATE users SET wallet_balance = ? WHERE id = ?')->execute([$jukirNewBal, $attendantId]);
         $jukirTxDesc = $usedRuangPass
-            ? 'Alokasi Pool RuangPass Jukir (Rp750' . ($overstayFee > 0 ? ' + 30% Overstay' : '') . ') #' . $booking['booking_code']
+            ? 'Alokasi Pool Membership ' . ucfirst(strtolower($vehicleType)) . ' Jukir (' . $poolJukirFmt . ($overstayFee > 0 ? ' + 30% Overstay' : '') . ') #' . $booking['booking_code']
             : 'Upah Bagi Hasil Jukir (30%) #' . $booking['booking_code'];
         logWalletTx($pdo, $attendantId, (int)$booking['id'], 'REVENUE_SHARE', $split['share_jukir'], $jukirNewBal, $jukirTxDesc);
 
@@ -540,7 +552,7 @@ try {
             'duration'     => $durationLabel,
             'split'        => $split,
             'message'      => $usedRuangPass
-                ? 'Check-out RuangPass #' . $booking['booking_code'] . ' selesai. Alokasi Pool 40:30:30 (Pemilik Rp1.000, Jukir Rp750) tersalurkan.'
+                ? 'Check-out Membership ' . ucfirst(strtolower($vehicleType)) . ' #' . $booking['booking_code'] . ' selesai. Alokasi Pool 40:30:30 (Pemilik ' . $poolOwnerFmt . ', Jukir ' . $poolJukirFmt . ') tersalurkan.'
                 : 'Check-out #' . $booking['booking_code'] . ' selesai! Bagi hasil 40:30:30 + Booking Fee Rp' . number_format($split['platform_fee'], 0, ',', '.') . ' tersalurkan.',
         ]);
     }

@@ -58,20 +58,56 @@ function fetchUserPayload(PDO $pdo, int $userId): array
     $user['is_verified'] = (bool)$user['is_verified'];
 
     $rpStmt = $pdo->prepare(
-        "SELECT id, price_paid, total_quota, remaining_quota, starts_at, expires_at, status
+        "SELECT id, vehicle_type, price_paid, total_quota, remaining_quota, starts_at, expires_at, status
          FROM ruangpass_subscriptions
          WHERE user_id = ? AND status = 'ACTIVE' AND remaining_quota > 0 AND expires_at >= NOW()
-         ORDER BY id DESC LIMIT 1"
+         ORDER BY id DESC"
     );
     $rpStmt->execute([$userId]);
-    $rp = $rpStmt->fetch();
+    $rpRows = $rpStmt->fetchAll();
 
+    $memberships = [
+        'MOTOR' => [
+            'active'         => false,
+            'id'             => null,
+            'vehicleType'    => 'MOTOR',
+            'remainingQuota' => 0,
+            'totalQuota'     => RP_RUANGPASS_QUOTA,
+            'validUntil'     => '30 Hari',
+        ],
+        'MOBIL' => [
+            'active'         => false,
+            'id'             => null,
+            'vehicleType'    => 'MOBIL',
+            'remainingQuota' => 0,
+            'totalQuota'     => RP_RUANGPASS_QUOTA,
+            'validUntil'     => '30 Hari',
+        ],
+    ];
+    foreach ($rpRows as $row) {
+        $vt = strtoupper((string)($row['vehicle_type'] ?? 'MOTOR')) === 'MOBIL' ? 'MOBIL' : 'MOTOR';
+        if (!$memberships[$vt]['active']) {
+            $memberships[$vt] = [
+                'active'         => true,
+                'id'             => (int)$row['id'],
+                'vehicleType'    => $vt,
+                'remainingQuota' => (int)$row['remaining_quota'],
+                'totalQuota'     => (int)$row['total_quota'],
+                'validUntil'     => date('d M Y', strtotime($row['expires_at'])),
+            ];
+        }
+    }
+
+    $primaryRp = $memberships['MOTOR']['active'] ? $memberships['MOTOR'] : ($memberships['MOBIL']['active'] ? $memberships['MOBIL'] : $memberships['MOTOR']);
     $ruangPass = [
-        'active'         => (bool)$rp,
-        'id'             => $rp ? (int)$rp['id'] : null,
-        'remainingQuota' => $rp ? (int)$rp['remaining_quota'] : 0,
-        'totalQuota'     => $rp ? (int)$rp['total_quota'] : RP_RUANGPASS_QUOTA,
-        'validUntil'     => $rp ? date('d M Y', strtotime($rp['expires_at'])) : '30 Hari',
+        'active'         => $memberships['MOTOR']['active'] || $memberships['MOBIL']['active'],
+        'id'             => $primaryRp['id'],
+        'vehicleType'    => $primaryRp['vehicleType'],
+        'remainingQuota' => $primaryRp['remainingQuota'],
+        'totalQuota'     => $primaryRp['totalQuota'],
+        'validUntil'     => $primaryRp['validUntil'],
+        'motor'          => $memberships['MOTOR'],
+        'mobil'          => $memberships['MOBIL'],
     ];
 
     $bmStmt = $pdo->prepare('SELECT spot_id FROM bookmarks WHERE user_id = ?');
@@ -79,9 +115,10 @@ function fetchUserPayload(PDO $pdo, int $userId): array
     $bookmarks = array_map(fn($r) => (int)$r['spot_id'], $bmStmt->fetchAll());
 
     return [
-        'user'      => $user,
-        'ruangPass' => $ruangPass,
-        'bookmarks' => $bookmarks,
+        'user'        => $user,
+        'ruangPass'   => $ruangPass,
+        'memberships' => $memberships,
+        'bookmarks'   => $bookmarks,
     ];
 }
 

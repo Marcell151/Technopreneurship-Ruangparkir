@@ -1,7 +1,7 @@
 <?php
 /**
  * API Dompet RuangPay (Top Up), Pencairan Saldo Mitra Pemilik Lahan & Juru Parkir (Min. Rp50.000),
- * serta Pembelian Membership RuangPass (Rp50.000/20x Motor)
+ * serta Pembelian Membership Bulanan (Motor Rp210.000 / Mobil Rp430.000 — 30 Hari, Patokan 6 Jam/Hari)
  */
 declare(strict_types=1);
 require_once __DIR__ . '/../config/database.php';
@@ -80,13 +80,18 @@ try {
 
     if ($action === 'buy_ruangpass') {
         if ($user['role'] !== 'DRIVER') {
-            jsonResponse(['ok' => false, 'message' => 'Paket RuangPass khusus untuk akun Pengemudi.'], 403);
+            jsonResponse(['ok' => false, 'message' => 'Paket Membership Bulanan khusus untuk akun Pengemudi.'], 403);
         }
         $data = getJsonBody();
         $method = strtoupper(trim((string)($data['payment_method'] ?? 'SALDO')));
         if (!in_array($method, ['SALDO', 'QRIS'], true)) {
             $method = 'SALDO';
         }
+        $vehicleType = strtoupper(trim((string)($data['vehicle_type'] ?? 'MOTOR')));
+        if (!in_array($vehicleType, ['MOTOR', 'MOBIL'], true)) {
+            $vehicleType = 'MOTOR';
+        }
+        $plan = getMembershipPlan($vehicleType);
 
         $pdo->beginTransaction();
         $uStmt = $pdo->prepare('SELECT wallet_balance FROM users WHERE id = ? FOR UPDATE');
@@ -94,28 +99,28 @@ try {
         $bal = (int)$uStmt->fetchColumn();
 
         if ($method === 'SALDO') {
-            if ($bal < RP_RUANGPASS_PRICE) {
+            if ($bal < $plan['price']) {
                 $pdo->rollBack();
                 jsonResponse([
                     'ok'      => false,
                     'code'    => 'INSUFFICIENT_BALANCE',
-                    'message' => 'Saldo RuangPay kurang untuk Membership RuangPass (Rp 50.000). Silakan Top Up terlebih dahulu.',
+                    'message' => 'Saldo RuangPay kurang untuk ' . $plan['short_label'] . ' (Rp ' . number_format($plan['price'], 0, ',', '.') . '). Silakan Top Up terlebih dahulu.',
                 ], 402);
             }
-            $bal -= RP_RUANGPASS_PRICE;
+            $bal -= $plan['price'];
             $pdo->prepare('UPDATE users SET wallet_balance = ? WHERE id = ?')->execute([$bal, $user['id']]);
-            logWalletTx($pdo, $user['id'], null, 'RUANGPASS_BUY', -RP_RUANGPASS_PRICE, $bal, 'Pembelian Paket Langganan RuangPass (20x Parkir Motor)');
+            logWalletTx($pdo, $user['id'], null, 'RUANGPASS_BUY', -$plan['price'], $bal, 'Pembelian ' . $plan['label']);
         }
 
         $rpStmt = $pdo->prepare(
-            "SELECT * FROM ruangpass_subscriptions WHERE user_id = ? AND status = 'ACTIVE' AND expires_at >= NOW() ORDER BY id DESC LIMIT 1 FOR UPDATE"
+            "SELECT * FROM ruangpass_subscriptions WHERE user_id = ? AND vehicle_type = ? AND status = 'ACTIVE' AND expires_at >= NOW() ORDER BY id DESC LIMIT 1 FOR UPDATE"
         );
-        $rpStmt->execute([$user['id']]);
+        $rpStmt->execute([$user['id'], $plan['vehicle_type']]);
         $existing = $rpStmt->fetch();
 
         if ($existing) {
-            $newRem = (int)$existing['remaining_quota'] + RP_RUANGPASS_QUOTA;
-            $newTot = (int)$existing['total_quota'] + RP_RUANGPASS_QUOTA;
+            $newRem = (int)$existing['remaining_quota'] + $plan['quota'];
+            $newTot = (int)$existing['total_quota'] + $plan['quota'];
             $newExp = date('Y-m-d H:i:s', strtotime('+30 days'));
             $pdo->prepare('UPDATE ruangpass_subscriptions SET remaining_quota = ?, total_quota = ?, expires_at = ? WHERE id = ?')
                 ->execute([$newRem, $newTot, $newExp, $existing['id']]);
@@ -124,15 +129,15 @@ try {
             $expires = date('Y-m-d H:i:s', strtotime('+30 days'));
             $pdo->prepare(
                 'INSERT INTO ruangpass_subscriptions
-                 (user_id, price_paid, total_quota, remaining_quota, landowner_pool, jukir_pool, platform_margin, payment_method, status, starts_at, expires_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, "ACTIVE", ?, ?)'
+                 (user_id, vehicle_type, price_paid, total_quota, remaining_quota, landowner_pool, jukir_pool, platform_margin, payment_method, status, starts_at, expires_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "ACTIVE", ?, ?)'
             )->execute([
-                $user['id'], RP_RUANGPASS_PRICE, RP_RUANGPASS_QUOTA, RP_RUANGPASS_QUOTA,
-                RP_RUANGPASS_OWNER_POOL, RP_RUANGPASS_JUKIR_POOL, RP_RUANGPASS_PLATFORM,
+                $user['id'], $plan['vehicle_type'], $plan['price'], $plan['quota'], $plan['quota'],
+                $plan['owner_pool'], $plan['jukir_pool'], $plan['platform_margin'],
                 $method, $starts, $expires,
             ]);
-            $newRem = RP_RUANGPASS_QUOTA;
-            $newTot = RP_RUANGPASS_QUOTA;
+            $newRem = $plan['quota'];
+            $newTot = $plan['quota'];
             $newExp = $expires;
         }
 
@@ -141,13 +146,15 @@ try {
         jsonResponse([
             'ok'             => true,
             'wallet_balance' => $bal,
+            'vehicle_type'   => $plan['vehicle_type'],
             'ruangPass'      => [
                 'active'         => true,
+                'vehicleType'    => $plan['vehicle_type'],
                 'remainingQuota' => $newRem,
                 'totalQuota'     => $newTot,
                 'validUntil'     => date('d M Y', strtotime($newExp)),
             ],
-            'message'        => 'RuangPass aktif! ' . $newRem . ' kuota parkir motor siap digunakan.',
+            'message'        => $plan['short_label'] . ' aktif! ' . $newRem . ' sesi harian (maks. 6 jam/hari, bebas Booking Fee) siap digunakan.',
         ]);
     }
 

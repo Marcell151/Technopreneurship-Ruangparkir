@@ -3,7 +3,7 @@
 -- Sistem Web Responsif (PWA) Marketplace Lahan Parkir Berbasis Komunitas
 -- Skema Relasional Normalisasi 3NF (10 Tabel Inti — Fokus Layanan Parkir 3 Pihak)
 -- Skema Tarif & Bagi Hasil: 40% Pemilik : 30% Juru Parkir : 30% Platform
--- + Booking Fee Rp1.000/tx (100% Platform) + Membership RuangPass Rp50.000/20x Motor
+-- + Booking Fee (Motor Rp1.000 / Mobil Rp2.000) + Membership 30 Hari (Motor Rp210.000 / Mobil Rp430.000)
 -- ============================================================================
 
 SET NAMES utf8mb4;
@@ -104,27 +104,28 @@ CREATE TABLE `parking_spots` (
   CONSTRAINT `fk_spots_attendant` FOREIGN KEY (`attendant_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 4. TABEL LANGGANAN MEMBERSHIP RUANGPASS (Rp50.000 / 20x PARKIR MOTOR — ALOKASI 40:30:30)
+-- 4. TABEL LANGGANAN MEMBERSHIP BULANAN (MOTOR Rp210.000 & MOBIL Rp430.000 / 30 HARI • 6 JAM/HARI)
 CREATE TABLE `ruangpass_subscriptions` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `user_id` INT UNSIGNED NOT NULL,
-  `price_paid` INT NOT NULL DEFAULT 50000,
-  `total_quota` INT NOT NULL DEFAULT 20,
-  `remaining_quota` INT NOT NULL DEFAULT 20,
-  `landowner_pool` INT NOT NULL DEFAULT 20000,
-  `jukir_pool` INT NOT NULL DEFAULT 15000,
-  `platform_margin` INT NOT NULL DEFAULT 15000,
+  `vehicle_type` ENUM('MOTOR','MOBIL') NOT NULL DEFAULT 'MOTOR',
+  `price_paid` INT NOT NULL DEFAULT 210000,
+  `total_quota` INT NOT NULL DEFAULT 30,
+  `remaining_quota` INT NOT NULL DEFAULT 30,
+  `landowner_pool` INT NOT NULL DEFAULT 72000,
+  `jukir_pool` INT NOT NULL DEFAULT 54000,
+  `platform_margin` INT NOT NULL DEFAULT 84000,
   `payment_method` ENUM('SALDO','QRIS') NOT NULL DEFAULT 'SALDO',
   `status` ENUM('ACTIVE','EXPIRED','DEPLETED') NOT NULL DEFAULT 'ACTIVE',
   `starts_at` DATETIME NOT NULL,
   `expires_at` DATETIME NOT NULL,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `idx_rp_user_status` (`user_id`, `status`),
+  KEY `idx_rp_user_status` (`user_id`, `vehicle_type`, `status`),
   CONSTRAINT `fk_rp_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 5. TABEL BOOKING & TRANSAKSI PARKIR (ARGOMETER SERVER-SIDE & SPLIT 40:30:30 + BOOKING FEE Rp1.000)
+-- 5. TABEL BOOKING & TRANSAKSI PARKIR (ARGOMETER SERVER-SIDE & SPLIT 40:30:30 + BOOKING FEE MOTOR Rp1.000 / MOBIL Rp2.000)
 CREATE TABLE `bookings` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `booking_code` VARCHAR(20) NOT NULL,
@@ -141,10 +142,10 @@ CREATE TABLE `bookings` (
   `used_ruangpass` TINYINT(1) NOT NULL DEFAULT 0,
   `ruangpass_id` INT UNSIGNED DEFAULT NULL,
   `base_parking_tariff` INT NOT NULL DEFAULT 8000,
-  `platform_fee` INT NOT NULL DEFAULT 1000,
+  `platform_fee` INT NOT NULL DEFAULT 2000,
   `overstay_hours` INT NOT NULL DEFAULT 0,
   `overstay_fee` INT NOT NULL DEFAULT 0,
-  `total_user_paid` INT NOT NULL DEFAULT 9000,
+  `total_user_paid` INT NOT NULL DEFAULT 10000,
   `share_landowner` INT NOT NULL DEFAULT 0,
   `share_jukir` INT NOT NULL DEFAULT 0,
   `share_platform` INT NOT NULL DEFAULT 0,
@@ -250,12 +251,12 @@ CREATE TABLE `payment_orders` (
 
 INSERT INTO `users` (`id`, `role`, `name`, `phone`, `email`, `password_hash`, `avatar_text`, `subtitle`, `nik_ktp`, `address`, `default_vehicle_type`, `default_plate`, `vehicle_model`, `attendant_code`, `shift_schedule`, `bank_info`, `is_verified`, `wallet_balance`) VALUES
 -- PENGEMUDI (6 Akun Aktif Kota Malang)
-(1,  'DRIVER',    'Rizky Pratama',          '081298765432', 'rizky.pratama@gmail.com',      '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'RP', 'Pengemudi Mobil & Motor • Lowokwaru',      NULL,               'Jl. Bunga Coklat No. 14, Lowokwaru, Malang',       'MOBIL', 'N 1234 ABC', 'Honda HR-V E CVT Putih',   NULL,    NULL,                      NULL,                                        1, 125000),
-(4,  'DRIVER',    'Nadia Putri Maharani',   '085711223344', 'nadia.maharani@gmail.com',     '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'NM', 'Anggota RuangPass • Mahasiswi UB',         NULL,               'Jl. Kerto Raharjo No. 28, Ketawanggede, Malang',   'MOTOR', 'N 4582 ABX', 'Honda Vario 160 ABS Merah',NULL,    NULL,                      NULL,                                        1,  85000),
-(5,  'DRIVER',    'Dimas Adi Saputra',      '082133445566', 'dimas.saputra@gmail.com',      '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'DS', 'Pengemudi Mobil • Karyawan Swasta',        NULL,               'Jl. Candi Mendut Selatan No. 9, Blimbing, Malang', 'MOBIL', 'N 1789 KLM', 'Toyota Avanza Veloz Hitam',NULL,    NULL,                      NULL,                                        1, 150000),
-(6,  'DRIVER',    'Aulia Rahmawati',        '085644556677', 'aulia.rahmawati@gmail.com',    '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'AR', 'Anggota RuangPass • Mahasiswi Polinema',   NULL,               'Jl. Simpang Remujung No. 11, Jatimulyo, Malang',   'MOTOR', 'N 3219 BDE', 'Yamaha NMAX 155 Abu-abu',  NULL,    NULL,                      NULL,                                        1,  65000),
-(7,  'DRIVER',    'Fajar Nugroho',          '081355667788', 'fajar.nugroho@gmail.com',      '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'FN', 'Pengemudi Motor • Area Sumbersari',        NULL,               'Jl. Bendungan Sutami No. 52, Sumbersari, Malang',  'MOTOR', 'N 6741 EFG', 'Honda Scoopy Prestige',    NULL,    NULL,                      NULL,                                        1,  48000),
-(8,  'DRIVER',    'Salsa Permatasari',      '087766778899', 'salsa.permatasari@gmail.com',  '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'SP', 'Pengemudi Mobil • Area Dieng & Klojen',    NULL,               'Jl. Raya Tidar Permai Blok B-4, Sukun, Malang',    'MOBIL', 'N 1094 GHI', 'Honda Brio RS Kuning',     NULL,    NULL,                      NULL,                                        1, 110000),
+(1,  'DRIVER',    'Rizky Pratama',          '081298765432', 'rizky.pratama@gmail.com',      '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'RP', 'Pengemudi Mobil & Motor • Lowokwaru',      NULL,               'Jl. Bunga Coklat No. 14, Lowokwaru, Malang',       'MOBIL', 'N 1234 ABC', 'Honda HR-V E CVT Putih',   NULL,    NULL,                      NULL,                                        1, 525000),
+(4,  'DRIVER',    'Nadia Putri Maharani',   '085711223344', 'nadia.maharani@gmail.com',     '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'NM', 'Member Motor Aktif • Mahasiswi UB',        NULL,               'Jl. Kerto Raharjo No. 28, Ketawanggede, Malang',   'MOTOR', 'N 4582 ABX', 'Honda Vario 160 ABS Merah',NULL,    NULL,                      NULL,                                        1, 145000),
+(5,  'DRIVER',    'Dimas Adi Saputra',      '082133445566', 'dimas.saputra@gmail.com',      '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'DS', 'Pengemudi Mobil • Karyawan Swasta',        NULL,               'Jl. Candi Mendut Selatan No. 9, Blimbing, Malang', 'MOBIL', 'N 1789 KLM', 'Toyota Avanza Veloz Hitam',NULL,    NULL,                      NULL,                                        1, 550000),
+(6,  'DRIVER',    'Aulia Rahmawati',        '085644556677', 'aulia.rahmawati@gmail.com',    '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'AR', 'Member Motor Aktif • Mahasiswi Polinema',  NULL,               'Jl. Simpang Remujung No. 11, Jatimulyo, Malang',   'MOTOR', 'N 3219 BDE', 'Yamaha NMAX 155 Abu-abu',  NULL,    NULL,                      NULL,                                        1,  85000),
+(7,  'DRIVER',    'Fajar Nugroho',          '081355667788', 'fajar.nugroho@gmail.com',      '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'FN', 'Pengemudi Motor • Area Sumbersari',        NULL,               'Jl. Bendungan Sutami No. 52, Sumbersari, Malang',  'MOTOR', 'N 6741 EFG', 'Honda Scoopy Prestige',    NULL,    NULL,                      NULL,                                        1, 248000),
+(8,  'DRIVER',    'Salsa Permatasari',      '087766778899', 'salsa.permatasari@gmail.com',  '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'SP', 'Member Mobil Aktif • Area Dieng & Klojen', NULL,               'Jl. Raya Tidar Permai Blok B-4, Sukun, Malang',    'MOBIL', 'N 1094 GHI', 'Honda Brio RS Kuning',     NULL,    NULL,                      NULL,                                        1, 180000),
 
 -- PEMILIK LAHAN (5 Mitra Warga Terverifikasi)
 (2,  'LANDOWNER', 'Budi Santoso',           '081122334455', 'budi.santoso@gmail.com',       '$2y$10$9U2VCOMoL0a8SZE5.P6JpeVCfQsieZbBxCf.GcmLnlL.YRmkx51N2', 'BS', 'Mitra Pemilik Lahan • Koridor Soehat',     '3573051204750001', 'Jl. Soekarno Hatta No. 45, Lowokwaru, Malang',     NULL,    NULL,         NULL,                       NULL,    NULL,                      'BCA 8820-192-331 a.n. Budi Santoso',        1, 485000),
@@ -344,37 +345,38 @@ UPDATE `users` SET `active_spot_id` = 3 WHERE `id` = 14;
 UPDATE `users` SET `active_spot_id` = 4 WHERE `id` = 15;
 UPDATE `users` SET `active_spot_id` = 5 WHERE `id` = 16;
 
--- LANGGANAN RUANGPASS AKTIF (Rp50.000 / 20x Motor — Split 40:30:30)
-INSERT INTO `ruangpass_subscriptions` (`id`, `user_id`, `price_paid`, `total_quota`, `remaining_quota`, `landowner_pool`, `jukir_pool`, `platform_margin`, `payment_method`, `status`, `starts_at`, `expires_at`) VALUES
-(1, 4, 50000, 20, 16, 20000, 15000, 15000, 'SALDO', 'ACTIVE', DATE_SUB(NOW(), INTERVAL 6 DAY),  DATE_ADD(NOW(), INTERVAL 24 DAY)),
-(2, 6, 50000, 20, 12, 20000, 15000, 15000, 'QRIS',  'ACTIVE', DATE_SUB(NOW(), INTERVAL 11 DAY), DATE_ADD(NOW(), INTERVAL 19 DAY));
+-- LANGGANAN MEMBERSHIP BULANAN AKTIF (MOTOR Rp210.000 & MOBIL Rp430.000 / 30 HARI • 6 JAM/HARI — 40:30:30)
+INSERT INTO `ruangpass_subscriptions` (`id`, `user_id`, `vehicle_type`, `price_paid`, `total_quota`, `remaining_quota`, `landowner_pool`, `jukir_pool`, `platform_margin`, `payment_method`, `status`, `starts_at`, `expires_at`) VALUES
+(1, 4, 'MOTOR', 210000, 30, 24,  72000,  54000,  84000, 'SALDO', 'ACTIVE', DATE_SUB(NOW(), INTERVAL 6 DAY),  DATE_ADD(NOW(), INTERVAL 24 DAY)),
+(2, 6, 'MOTOR', 210000, 30, 19,  72000,  54000,  84000, 'QRIS',  'ACTIVE', DATE_SUB(NOW(), INTERVAL 11 DAY), DATE_ADD(NOW(), INTERVAL 19 DAY)),
+(3, 8, 'MOBIL', 430000, 30, 26, 156000, 117000, 157000, 'SALDO', 'ACTIVE', DATE_SUB(NOW(), INTERVAL 4 DAY),  DATE_ADD(NOW(), INTERVAL 26 DAY));
 
 -- BOOKING RIIL: ANTREAN MASUK (2), PARKIR AKTIF REAL-TIME (3 — TERMASUK FLAT & OVERSTAY NYATA!), RIWAYAT SELESAI (11)
 INSERT INTO `bookings` (`id`, `booking_code`, `driver_id`, `spot_id`, `attendant_id`, `vehicle_type`, `vehicle_label`, `plate_number`, `slot_label`, `planned_duration_hours`, `payment_method`, `promo_code`, `used_ruangpass`, `ruangpass_id`, `base_parking_tariff`, `platform_fee`, `overstay_hours`, `overstay_fee`, `total_user_paid`, `share_landowner`, `share_jukir`, `share_platform`, `status`, `checked_in_at`, `checked_out_at`, `actual_duration_label`, `created_at`) VALUES
 -- 2 Antrean Menunggu Check-In (siap dipindai langsung di Pos Pak Slamet JK-01)
-(1,  'RP-90101', 5, 1, 3,  'MOBIL', 'Toyota Avanza Veloz Hitam', 'N 1789 KLM', 'Slot A-03', 3, 'SALDO',     NULL, 0, NULL, 8000, 1000, 0, 0, 9000,  0,    0,    0,    'WAITING_CHECKIN', NULL, NULL, NULL, DATE_SUB(NOW(), INTERVAL 12 MINUTE)),
-(2,  'RP-90102', 6, 1, 3,  'MOTOR', 'Yamaha NMAX 155 Abu-abu',   'N 3219 BDE', 'Slot M-03', 3, 'RUANGPASS', NULL, 1, 2,    0,    0,    0, 0, 0,     0,    0,    0,    'WAITING_CHECKIN', NULL, NULL, NULL, DATE_SUB(NOW(), INTERVAL 8 MINUTE)),
+(1,  'RP-90101', 5, 1, 3,  'MOBIL', 'Toyota Avanza Veloz Hitam', 'N 1789 KLM', 'Slot A-03', 3, 'SALDO',     NULL, 0, NULL, 8000, 2000, 0, 0, 10000, 0,    0,    0,    'WAITING_CHECKIN', NULL, NULL, NULL, DATE_SUB(NOW(), INTERVAL 12 MINUTE)),
+(2,  'RP-90102', 6, 1, 3,  'MOTOR', 'Yamaha NMAX 155 Abu-abu',   'N 3219 BDE', 'Slot M-03', 6, 'RUANGPASS', NULL, 1, 2,    0,    0,    0, 0, 0,     0,    0,    0,    'WAITING_CHECKIN', NULL, NULL, NULL, DATE_SUB(NOW(), INTERVAL 8 MINUTE)),
 
 -- 3 Kendaraan Sedang Terparkir Aktif (waktu masuk riil untuk argometer server-side)
--- RP-90201: Parkir 1j 42m lalu (dalam batas flat 3 jam -> Rp0 overstay saat check-out)
-(3,  'RP-90201', 8, 1, 3,  'MOBIL', 'Honda Brio RS Kuning',      'N 1094 GHI', 'Slot A-01', 3, 'SALDO',     NULL, 0, NULL, 8000, 1000, 0, 0, 9000,  0,    0,    0,    'ACTIVE', DATE_SUB(NOW(), INTERVAL 102 MINUTE), NULL, NULL, DATE_SUB(NOW(), INTERVAL 110 MINUTE)),
+-- RP-90201: Parkir 1j 42m lalu (dalam batas flat 3 jam -> Rp0 overstay saat check-out; Mobil Reguler Rp10.000)
+(3,  'RP-90201', 8, 1, 3,  'MOBIL', 'Honda Brio RS Kuning',      'N 1094 GHI', 'Slot A-01', 3, 'SALDO',     NULL, 0, NULL, 8000, 2000, 0, 0, 10000, 0,    0,    0,    'ACTIVE', DATE_SUB(NOW(), INTERVAL 102 MINUTE), NULL, NULL, DATE_SUB(NOW(), INTERVAL 110 MINUTE)),
 -- RP-90202: Parkir 4j 35m lalu (melewati 3 jam -> otomatis +2 jam overstay Rp2.000 saat check-out!)
 (4,  'RP-90202', 7, 1, 3,  'MOTOR', 'Honda Scoopy Prestige',     'N 6741 EFG', 'Slot M-01', 5, 'SALDO',     NULL, 0, NULL, 3000, 1000, 0, 0, 4000,  0,    0,    0,    'ACTIVE', DATE_SUB(NOW(), INTERVAL 275 MINUTE), NULL, NULL, DATE_SUB(NOW(), INTERVAL 285 MINUTE)),
--- RP-90203: Parkir 45 menit lalu dengan RuangPass di Pos Pak Bagus (Spot #2)
-(5,  'RP-90203', 4, 2, 13, 'MOTOR', 'Honda Vario 160 ABS Merah', 'N 4582 ABX', 'Slot M-01', 3, 'RUANGPASS', NULL, 1, 1,    0,    0,    0, 0, 0,     0,    0,    0,    'ACTIVE', DATE_SUB(NOW(), INTERVAL 45 MINUTE),  NULL, NULL, DATE_SUB(NOW(), INTERVAL 50 MINUTE)),
+-- RP-90203: Parkir 45 menit lalu dengan Membership Motor di Pos Pak Bagus (Spot #2 — batas 6 jam/hari)
+(5,  'RP-90203', 4, 2, 13, 'MOTOR', 'Honda Vario 160 ABS Merah', 'N 4582 ABX', 'Slot M-01', 6, 'RUANGPASS', NULL, 1, 1,    0,    0,    0, 0, 0,     0,    0,    0,    'ACTIVE', DATE_SUB(NOW(), INTERVAL 45 MINUTE),  NULL, NULL, DATE_SUB(NOW(), INTERVAL 50 MINUTE)),
 
--- 11 Transaksi Selesai (40:30:30 + Booking Fee Rp1.000 & RuangPass 40:30:30)
-(6,  'RP-88412', 1, 1, 3,  'MOBIL', 'Honda HR-V E CVT Putih',    'N 1234 ABC', 'Slot A-02', 3, 'SALDO',     NULL, 0, NULL, 8000, 1000, 0, 0, 9000,  3200, 2400, 3400, 'FINISHED', DATE_SUB(NOW(), INTERVAL 26 HOUR),  DATE_SUB(NOW(), INTERVAL 24 HOUR),  '2j 0m (Flat)',   DATE_SUB(NOW(), INTERVAL 27 HOUR)),
-(7,  'RP-87905', 1, 4, 15, 'MOBIL', 'Honda HR-V E CVT Putih',    'N 1234 ABC', 'Slot A-01', 5, 'SALDO',     NULL, 0, NULL, 8000, 1000, 2, 2000, 11000, 4000, 3000, 4000, 'FINISHED', DATE_SUB(NOW(), INTERVAL 52 HOUR),  DATE_SUB(NOW(), INTERVAL 47 HOUR),  '5j 0m (+2 Jam)', DATE_SUB(NOW(), INTERVAL 53 HOUR)),
-(8,  'RP-87410', 1, 2, 13, 'MOTOR', 'Honda Vario 125 Hitam',     'N 1234 ABC', 'Slot M-04', 3, 'QRIS',      NULL, 0, NULL, 3000, 1000, 0, 0, 4000,  1200,  900, 1900, 'FINISHED', DATE_SUB(NOW(), INTERVAL 76 HOUR),  DATE_SUB(NOW(), INTERVAL 74 HOUR),  '1j 50m (Flat)',  DATE_SUB(NOW(), INTERVAL 77 HOUR)),
-(9,  'RP-86921', 4, 1, 3,  'MOTOR', 'Honda Vario 160 ABS Merah', 'N 4582 ABX', 'Slot M-02', 3, 'RUANGPASS', NULL, 1, 1,    0,    0,    0, 0, 0,     1000,  750,    0, 'FINISHED', DATE_SUB(NOW(), INTERVAL 30 HOUR),  DATE_SUB(NOW(), INTERVAL 28 HOUR),  '2j 10m (Flat)',  DATE_SUB(NOW(), INTERVAL 31 HOUR)),
-(10, 'RP-86408', 4, 5, 16, 'MOTOR', 'Honda Vario 160 ABS Merah', 'N 4582 ABX', 'Slot M-05', 4, 'RUANGPASS', NULL, 1, 1,    0,    0,    1, 1000, 1000, 1400, 1050,  300, 'FINISHED', DATE_SUB(NOW(), INTERVAL 55 HOUR),  DATE_SUB(NOW(), INTERVAL 51 HOUR),  '4j 0m (+1 Jam)', DATE_SUB(NOW(), INTERVAL 56 HOUR)),
-(11, 'RP-85990', 5, 4, 15, 'MOBIL', 'Toyota Avanza Veloz Hitam', 'N 1789 KLM', 'Slot A-04', 3, 'QRIS',      NULL, 0, NULL, 8000, 1000, 0, 0, 9000,  3200, 2400, 3400, 'FINISHED', DATE_SUB(NOW(), INTERVAL 40 HOUR),  DATE_SUB(NOW(), INTERVAL 38 HOUR),  '2j 15m (Flat)',  DATE_SUB(NOW(), INTERVAL 41 HOUR)),
-(12, 'RP-85514', 6, 7, 3,  'MOTOR', 'Yamaha NMAX 155 Abu-abu',   'N 3219 BDE', 'Slot M-01', 3, 'RUANGPASS', NULL, 1, 2,    0,    0,    0, 0, 0,     1000,  750,    0, 'FINISHED', DATE_SUB(NOW(), INTERVAL 35 HOUR),  DATE_SUB(NOW(), INTERVAL 33 HOUR),  '2j 30m (Flat)',  DATE_SUB(NOW(), INTERVAL 36 HOUR)),
-(13, 'RP-85102', 7, 3, 14, 'MOTOR', 'Honda Scoopy Prestige',     'N 6741 EFG', 'Slot M-06', 5, 'SALDO',     NULL, 0, NULL, 3000, 1000, 2, 2000, 6000, 2000, 1500, 2500, 'FINISHED', DATE_SUB(NOW(), INTERVAL 48 HOUR),  DATE_SUB(NOW(), INTERVAL 43 HOUR),  '5j 0m (+2 Jam)', DATE_SUB(NOW(), INTERVAL 49 HOUR)),
-(14, 'RP-84831', 8, 8, 13, 'MOBIL', 'Honda Brio RS Kuning',      'N 1094 GHI', 'Slot A-02', 3, 'SALDO',     NULL, 0, NULL, 8000, 1000, 0, 0, 9000,  3200, 2400, 3400, 'FINISHED', DATE_SUB(NOW(), INTERVAL 62 HOUR),  DATE_SUB(NOW(), INTERVAL 60 HOUR),  '2j 20m (Flat)',  DATE_SUB(NOW(), INTERVAL 63 HOUR)),
-(15, 'RP-84320', 5, 5, 16, 'MOBIL', 'Toyota Avanza Veloz Hitam', 'N 1789 KLM', 'Slot A-03', 4, 'SALDO',     NULL, 0, NULL, 8000, 1000, 1, 1000, 10000, 3600, 2700, 3700, 'FINISHED', DATE_SUB(NOW(), INTERVAL 84 HOUR),  DATE_SUB(NOW(), INTERVAL 80 HOUR),  '4j 0m (+1 Jam)', DATE_SUB(NOW(), INTERVAL 85 HOUR)),
-(16, 'RP-83915', 7, 6, 16, 'MOTOR', 'Honda Scoopy Prestige',     'N 6741 EFG', 'Slot M-03', 3, 'SALDO',     'HEMAT1K', 0, NULL, 3000, 0, 0, 0, 3000, 1200, 900, 900, 'FINISHED', DATE_SUB(NOW(), INTERVAL 96 HOUR),  DATE_SUB(NOW(), INTERVAL 94 HOUR),  '1j 40m (Flat)',  DATE_SUB(NOW(), INTERVAL 97 HOUR));
+-- 11 Transaksi Selesai (40:30:30 + Booking Fee Motor Rp1.000 / Mobil Rp2.000 & Membership 30 Hari 40:30:30)
+(6,  'RP-88412', 1, 1, 3,  'MOBIL', 'Honda HR-V E CVT Putih',    'N 1234 ABC', 'Slot A-02', 3, 'SALDO',     NULL, 0, NULL, 8000, 2000, 0, 0, 10000, 3200, 2400, 4400, 'FINISHED', DATE_SUB(NOW(), INTERVAL 26 HOUR),  DATE_SUB(NOW(), INTERVAL 24 HOUR),  '2j 0m (Flat)',    DATE_SUB(NOW(), INTERVAL 27 HOUR)),
+(7,  'RP-87905', 1, 4, 15, 'MOBIL', 'Honda HR-V E CVT Putih',    'N 1234 ABC', 'Slot A-01', 5, 'SALDO',     NULL, 0, NULL, 8000, 2000, 2, 2000, 12000, 4000, 3000, 5000, 'FINISHED', DATE_SUB(NOW(), INTERVAL 52 HOUR),  DATE_SUB(NOW(), INTERVAL 47 HOUR),  '5j 0m (+2 Jam)',  DATE_SUB(NOW(), INTERVAL 53 HOUR)),
+(8,  'RP-87410', 1, 2, 13, 'MOTOR', 'Honda Vario 125 Hitam',     'N 1234 ABC', 'Slot M-04', 3, 'QRIS',      NULL, 0, NULL, 3000, 1000, 0, 0, 4000,  1200,  900, 1900, 'FINISHED', DATE_SUB(NOW(), INTERVAL 76 HOUR),  DATE_SUB(NOW(), INTERVAL 74 HOUR),  '1j 50m (Flat)',   DATE_SUB(NOW(), INTERVAL 77 HOUR)),
+(9,  'RP-86921', 4, 1, 3,  'MOTOR', 'Honda Vario 160 ABS Merah', 'N 4582 ABX', 'Slot M-02', 6, 'RUANGPASS', NULL, 1, 1,    0,    0,    0, 0, 0,     2400, 1800,    0, 'FINISHED', DATE_SUB(NOW(), INTERVAL 30 HOUR),  DATE_SUB(NOW(), INTERVAL 26 HOUR),  '4j 0m (Paket 6j)',DATE_SUB(NOW(), INTERVAL 31 HOUR)),
+(10, 'RP-86408', 4, 5, 16, 'MOTOR', 'Honda Vario 160 ABS Merah', 'N 4582 ABX', 'Slot M-05', 7, 'RUANGPASS', NULL, 1, 1,    0,    0,    1, 1000, 1000, 2800, 2100,  300, 'FINISHED', DATE_SUB(NOW(), INTERVAL 55 HOUR),  DATE_SUB(NOW(), INTERVAL 48 HOUR),  '7j 0m (+1 Jam)',  DATE_SUB(NOW(), INTERVAL 56 HOUR)),
+(11, 'RP-85990', 5, 4, 15, 'MOBIL', 'Toyota Avanza Veloz Hitam', 'N 1789 KLM', 'Slot A-04', 3, 'QRIS',      NULL, 0, NULL, 8000, 2000, 0, 0, 10000, 3200, 2400, 4400, 'FINISHED', DATE_SUB(NOW(), INTERVAL 40 HOUR),  DATE_SUB(NOW(), INTERVAL 38 HOUR),  '2j 15m (Flat)',   DATE_SUB(NOW(), INTERVAL 41 HOUR)),
+(12, 'RP-85514', 6, 7, 3,  'MOTOR', 'Yamaha NMAX 155 Abu-abu',   'N 3219 BDE', 'Slot M-01', 6, 'RUANGPASS', NULL, 1, 2,    0,    0,    0, 0, 0,     2400, 1800,    0, 'FINISHED', DATE_SUB(NOW(), INTERVAL 35 HOUR),  DATE_SUB(NOW(), INTERVAL 30 HOUR),  '5j 0m (Paket 6j)',DATE_SUB(NOW(), INTERVAL 36 HOUR)),
+(13, 'RP-85102', 7, 3, 14, 'MOTOR', 'Honda Scoopy Prestige',     'N 6741 EFG', 'Slot M-06', 5, 'SALDO',     NULL, 0, NULL, 3000, 1000, 2, 2000, 6000, 2000, 1500, 2500, 'FINISHED', DATE_SUB(NOW(), INTERVAL 48 HOUR),  DATE_SUB(NOW(), INTERVAL 43 HOUR),  '5j 0m (+2 Jam)',  DATE_SUB(NOW(), INTERVAL 49 HOUR)),
+(14, 'RP-84831', 8, 8, 13, 'MOBIL', 'Honda Brio RS Kuning',      'N 1094 GHI', 'Slot A-02', 6, 'RUANGPASS', NULL, 1, 3,    0,    0,    0, 0, 0,     5200, 3900,    0, 'FINISHED', DATE_SUB(NOW(), INTERVAL 62 HOUR),  DATE_SUB(NOW(), INTERVAL 57 HOUR),  '5j 0m (Paket 6j)',DATE_SUB(NOW(), INTERVAL 63 HOUR)),
+(15, 'RP-84320', 5, 5, 16, 'MOBIL', 'Toyota Avanza Veloz Hitam', 'N 1789 KLM', 'Slot A-03', 4, 'SALDO',     NULL, 0, NULL, 8000, 2000, 1, 1000, 11000, 3600, 2700, 4700, 'FINISHED', DATE_SUB(NOW(), INTERVAL 84 HOUR),  DATE_SUB(NOW(), INTERVAL 80 HOUR),  '4j 0m (+1 Jam)',  DATE_SUB(NOW(), INTERVAL 85 HOUR)),
+(16, 'RP-83915', 7, 6, 16, 'MOTOR', 'Honda Scoopy Prestige',     'N 6741 EFG', 'Slot M-03', 3, 'SALDO',     'HEMAT1K', 0, NULL, 3000, 0, 0, 0, 3000, 1200, 900, 900, 'FINISHED', DATE_SUB(NOW(), INTERVAL 96 HOUR),  DATE_SUB(NOW(), INTERVAL 94 HOUR),  '1j 40m (Flat)',   DATE_SUB(NOW(), INTERVAL 97 HOUR));
 
 -- ULASAN PENGGUNA NYATA (10 Review Terverifikasi)
 INSERT INTO `reviews` (`booking_id`, `spot_id`, `driver_id`, `rating`, `feedback_tags`, `comment`, `qc_flag`, `created_at`) VALUES
@@ -395,31 +397,33 @@ INSERT INTO `bookmarks` (`user_id`, `spot_id`) VALUES
 
 -- RIWAYAT TRANSAKSI DOMPET & BAGI HASIL (AUDIT TRAIL 40:30:30)
 INSERT INTO `wallet_transactions` (`user_id`, `booking_id`, `tx_type`, `amount`, `balance_after`, `description`, `created_at`) VALUES
-(1,  NULL, 'TOPUP',          150000, 150000, 'Top Up Saldo RuangPay via Midtrans QRIS',                                   DATE_SUB(NOW(), INTERVAL 80 HOUR)),
-(1,  8,    'BOOKING_PAY',     -4000, 146000, 'Pembayaran Parkir #RP-87410 (Motor Flat 3 Jam + Booking Fee Rp1.000)',      DATE_SUB(NOW(), INTERVAL 77 HOUR)),
-(1,  7,    'BOOKING_PAY',     -9000, 137000, 'Deposit Parkir #RP-87905 (Mobil Flat 3 Jam + Booking Fee Rp1.000)',         DATE_SUB(NOW(), INTERVAL 53 HOUR)),
-(1,  7,    'OVERSTAY_PAY',    -2000, 135000, 'Pelunasan Overstay #RP-87905 (+2 Jam)',                                     DATE_SUB(NOW(), INTERVAL 47 HOUR)),
-(1,  6,    'BOOKING_PAY',     -9000, 126000, 'Pembayaran Parkir #RP-88412 (Mobil Flat 3 Jam + Booking Fee Rp1.000)',      DATE_SUB(NOW(), INTERVAL 27 HOUR)),
-(1,  NULL, 'TOPUP',           -1000, 125000, 'Penyesuaian Administrasi Verifikasi Saldo',                                 DATE_SUB(NOW(), INTERVAL 26 HOUR)),
+(1,  NULL, 'TOPUP',          551000, 551000, 'Top Up Saldo RuangPay via Midtrans QRIS',                                   DATE_SUB(NOW(), INTERVAL 80 HOUR)),
+(1,  8,    'BOOKING_PAY',     -4000, 547000, 'Pembayaran Parkir #RP-87410 (Motor Flat 3 Jam + Booking Fee Rp1.000)',      DATE_SUB(NOW(), INTERVAL 77 HOUR)),
+(1,  7,    'BOOKING_PAY',    -10000, 537000, 'Deposit Parkir #RP-87905 (Mobil Flat 3 Jam + Booking Fee Rp2.000)',         DATE_SUB(NOW(), INTERVAL 53 HOUR)),
+(1,  7,    'OVERSTAY_PAY',    -2000, 535000, 'Pelunasan Overstay #RP-87905 (+2 Jam)',                                     DATE_SUB(NOW(), INTERVAL 47 HOUR)),
+(1,  6,    'BOOKING_PAY',    -10000, 525000, 'Pembayaran Parkir #RP-88412 (Mobil Flat 3 Jam + Booking Fee Rp2.000)',      DATE_SUB(NOW(), INTERVAL 27 HOUR)),
 
-(4,  NULL, 'TOPUP',          136000, 136000, 'Top Up Saldo RuangPay via Transfer Virtual Account',                        DATE_SUB(NOW(), INTERVAL 7 DAY)),
-(4,  NULL, 'RUANGPASS_BUY',  -50000,  86000, 'Pembelian Paket Langganan RuangPass (20x Parkir Motor)',                    DATE_SUB(NOW(), INTERVAL 6 DAY)),
-(4,  10,   'OVERSTAY_PAY',    -1000,  85000, 'Pelunasan Overstay #RP-86408 (+1 Jam di luar kuota flat 3 jam)',            DATE_SUB(NOW(), INTERVAL 51 HOUR)),
+(4,  NULL, 'TOPUP',          356000, 356000, 'Top Up Saldo RuangPay via Transfer Virtual Account',                        DATE_SUB(NOW(), INTERVAL 7 DAY)),
+(4,  NULL, 'RUANGPASS_BUY', -210000, 146000, 'Pembelian Membership Motor (30 Hari • Patokan 6 Jam/Hari)',                 DATE_SUB(NOW(), INTERVAL 6 DAY)),
+(4,  10,   'OVERSTAY_PAY',    -1000, 145000, 'Pelunasan Overstay #RP-86408 (+1 Jam di luar patokan 6 jam/hari)',          DATE_SUB(NOW(), INTERVAL 51 HOUR)),
 
-(2,  6,    'REVENUE_SHARE',    3200, 483000, 'Bagi Hasil Pemilik 40% Transaksi #RP-88412 (Garasi Pak Budi)',              DATE_SUB(NOW(), INTERVAL 24 HOUR)),
-(2,  9,    'REVENUE_SHARE',    1000, 484000, 'Alokasi Pool RuangPass Pemilik Rp1.000 Transaksi #RP-86921',                DATE_SUB(NOW(), INTERVAL 28 HOUR)),
-(2,  12,   'REVENUE_SHARE',    1000, 485000, 'Alokasi Pool RuangPass Pemilik Rp1.000 Transaksi #RP-85514',                DATE_SUB(NOW(), INTERVAL 33 HOUR)),
-(2,  NULL, 'WITHDRAW',      -200000, 480000, 'Pencairan Saldo Mitra ke BCA 8820-192-331 a.n. Budi Santoso',               DATE_SUB(NOW(), INTERVAL 4 DAY)),
+(8,  NULL, 'TOPUP',          610000, 610000, 'Top Up Saldo RuangPay via Midtrans Virtual Account',                        DATE_SUB(NOW(), INTERVAL 5 DAY)),
+(8,  NULL, 'RUANGPASS_BUY', -430000, 180000, 'Pembelian Membership Mobil (30 Hari • Patokan 6 Jam/Hari)',                 DATE_SUB(NOW(), INTERVAL 4 DAY)),
 
-(9,  8,    'REVENUE_SHARE',    1200, 316800, 'Bagi Hasil Pemilik 40% Transaksi #RP-87410 (Halaman Bu Rina)',              DATE_SUB(NOW(), INTERVAL 74 HOUR)),
-(9,  14,   'REVENUE_SHARE',    3200, 320000, 'Bagi Hasil Pemilik 40% Transaksi #RP-84831 (Lahan Dieng)',                  DATE_SUB(NOW(), INTERVAL 60 HOUR)),
+(2,  6,    'REVENUE_SHARE',    3200, 480200, 'Bagi Hasil Pemilik 40% Transaksi #RP-88412 (Garasi Pak Budi)',              DATE_SUB(NOW(), INTERVAL 24 HOUR)),
+(2,  9,    'REVENUE_SHARE',    2400, 482600, 'Alokasi Pool Membership Motor Pemilik Rp2.400 Transaksi #RP-86921',         DATE_SUB(NOW(), INTERVAL 28 HOUR)),
+(2,  12,   'REVENUE_SHARE',    2400, 485000, 'Alokasi Pool Membership Motor Pemilik Rp2.400 Transaksi #RP-85514',         DATE_SUB(NOW(), INTERVAL 33 HOUR)),
+(2,  NULL, 'WITHDRAW',      -200000, 477000, 'Pencairan Saldo Mitra ke BCA 8820-192-331 a.n. Budi Santoso',               DATE_SUB(NOW(), INTERVAL 4 DAY)),
+
+(9,  8,    'REVENUE_SHARE',    1200, 314800, 'Bagi Hasil Pemilik 40% Transaksi #RP-87410 (Halaman Bu Rina)',              DATE_SUB(NOW(), INTERVAL 74 HOUR)),
+(9,  14,   'REVENUE_SHARE',    5200, 320000, 'Alokasi Pool Membership Mobil Pemilik Rp5.200 Transaksi #RP-84831',         DATE_SUB(NOW(), INTERVAL 60 HOUR)),
 
 (11, 7,    'REVENUE_SHARE',    4000, 406800, 'Bagi Hasil Pemilik 40% Transaksi #RP-87905 (Ruko Kayutangan)',              DATE_SUB(NOW(), INTERVAL 47 HOUR)),
 (11, 11,   'REVENUE_SHARE',    3200, 410000, 'Bagi Hasil Pemilik 40% Transaksi #RP-85990 (Ruko Kayutangan)',              DATE_SUB(NOW(), INTERVAL 38 HOUR)),
 
-(3,  6,    'REVENUE_SHARE',    2400, 141000, 'Upah Bagi Hasil Jukir 30% Transaksi #RP-88412',                             DATE_SUB(NOW(), INTERVAL 24 HOUR)),
-(3,  9,    'REVENUE_SHARE',     750, 141750, 'Alokasi Pool RuangPass Jukir Rp750 Transaksi #RP-86921',                    DATE_SUB(NOW(), INTERVAL 28 HOUR)),
-(3,  12,   'REVENUE_SHARE',     750, 142500, 'Alokasi Pool RuangPass Jukir Rp750 Transaksi #RP-85514',                    DATE_SUB(NOW(), INTERVAL 33 HOUR)),
+(3,  6,    'REVENUE_SHARE',    2400, 138900, 'Upah Bagi Hasil Jukir 30% Transaksi #RP-88412',                             DATE_SUB(NOW(), INTERVAL 24 HOUR)),
+(3,  9,    'REVENUE_SHARE',    1800, 140700, 'Alokasi Pool Membership Motor Jukir Rp1.800 Transaksi #RP-86921',           DATE_SUB(NOW(), INTERVAL 28 HOUR)),
+(3,  12,   'REVENUE_SHARE',    1800, 142500, 'Alokasi Pool Membership Motor Jukir Rp1.800 Transaksi #RP-85514',           DATE_SUB(NOW(), INTERVAL 33 HOUR)),
 
 (15, 7,    'REVENUE_SHARE',    3000, 151600, 'Upah Bagi Hasil Jukir 30% Transaksi #RP-87905',                             DATE_SUB(NOW(), INTERVAL 47 HOUR)),
 (15, 11,   'REVENUE_SHARE',    2400, 154000, 'Upah Bagi Hasil Jukir 30% Transaksi #RP-85990',                             DATE_SUB(NOW(), INTERVAL 38 HOUR));

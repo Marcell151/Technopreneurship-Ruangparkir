@@ -51,19 +51,91 @@ define('MIDTRANS_SNAP_JS', $mtIsProd ? 'https://app.midtrans.com/snap/snap.js' :
 define('MIDTRANS_SNAP_API', $mtIsProd ? 'https://app.midtrans.com/snap/v1/transactions' : 'https://app.sandbox.midtrans.com/snap/v1/transactions');
 define('MIDTRANS_STATUS_API', $mtIsProd ? 'https://api.midtrans.com/v2' : 'https://api.sandbox.midtrans.com/v2');
 
-// Konstanta Bisnis Final UAS (Revisi Kelompok: 40:30:30 + Booking Fee Rp1.000 + Membership Rp50.000)
-const RP_PLATFORM_FEE         = 1000;  // Booking Fee 100% Platform
-const RP_TARIFF_MOTOR_FLAT    = 3000;  // Flat 1–3 Jam Awal Motor
-const RP_TARIFF_MOBIL_FLAT    = 8000;  // Flat 1–3 Jam Awal Mobil
-const RP_OVERSTAY_PER_HOUR    = 1000;  // +Rp1.000/jam > 3 jam
-const RP_RUANGPASS_PRICE      = 50000; // Rp50.000/bulan untuk 20x motor (Rp2.500/parkir)
-const RP_RUANGPASS_QUOTA      = 20;
-const RP_RUANGPASS_OWNER_POOL = 20000; // 40% dari Rp50.000 (Rp1.000/parkir)
-const RP_RUANGPASS_JUKIR_POOL = 15000; // 30% dari Rp50.000 (Rp750/parkir)
-const RP_RUANGPASS_PLATFORM   = 15000; // 30% dari Rp50.000 (Rp750/parkir)
-const RP_RUANGPASS_OWNER_USE  = 1000;  // Pool Pemilik per transaksi RuangPass
-const RP_RUANGPASS_JUKIR_USE  = 750;   // Pool Jukir per transaksi RuangPass
-const RP_MIN_WITHDRAW         = 50000;
+// Konstanta Bisnis Final UAS (Sinkron Laporan Rekan Bab VIII–XII & Bagian Marcell: 40:30:30 + Booking Fee Motor Rp1.000 / Mobil Rp2.000 + Membership Motor Rp210.000 / Mobil Rp430.000)
+const RP_BOOKING_FEE_MOTOR     = 1000;   // Booking Fee Motor (100% Platform) -> Total awal Rp4.000
+const RP_BOOKING_FEE_MOBIL     = 2000;   // Booking Fee Mobil (100% Platform) -> Total awal Rp10.000
+const RP_PLATFORM_FEE          = 1000;   // Alias kompatibilitas Booking Fee Motor
+const RP_TARIFF_MOTOR_FLAT     = 3000;   // Flat 1–3 Jam Awal Motor
+const RP_TARIFF_MOBIL_FLAT     = 8000;   // Flat 1–3 Jam Awal Mobil
+const RP_OVERSTAY_PER_HOUR     = 1000;   // +Rp1.000/jam > batas flat (3 jam reguler / 6 jam membership)
+const RP_REGULAR_FLAT_HOURS    = 3;      // Batas flat parkir reguler (3 jam)
+const RP_MEMBERSHIP_DAILY_HRS  = 6;      // Patokan batas harian membership (6 jam/hari)
+const RP_RUANGPASS_QUOTA       = 30;     // 30 sesi harian / 30 hari
+
+// Membership Motor Rp210.000 / 30 hari (Bundel Rp180.000 [40:30:30] + Biaya Member Rp20.000 + Layanan Rp10.000)
+const RP_PASS_MOTOR_PRICE      = 210000;
+const RP_PASS_MOTOR_BASE       = 180000;
+const RP_PASS_MOTOR_MEMBER_FEE = 20000;
+const RP_PASS_MOTOR_SVC_FEE    = 10000;
+const RP_PASS_MOTOR_OWNER_POOL = 72000;  // 40% dari Rp180.000 (Rp2.400/sesi)
+const RP_PASS_MOTOR_JUKIR_POOL = 54000;  // 30% dari Rp180.000 (Rp1.800/sesi)
+const RP_PASS_MOTOR_PLATFORM   = 84000;  // 30% (Rp54.000) + Biaya Member & Layanan (Rp30.000)
+const RP_PASS_MOTOR_OWNER_USE  = 2400;   // Alokasi Pemilik per sesi harian (6 jam)
+const RP_PASS_MOTOR_JUKIR_USE  = 1800;   // Alokasi Jukir per sesi harian (6 jam)
+
+// Membership Mobil Rp430.000 / 30 hari (Bundel Rp390.000 [40:30:30] + Biaya Member Rp25.000 + Layanan Rp15.000)
+const RP_PASS_MOBIL_PRICE      = 430000;
+const RP_PASS_MOBIL_BASE       = 390000;
+const RP_PASS_MOBIL_MEMBER_FEE = 25000;
+const RP_PASS_MOBIL_SVC_FEE    = 15000;
+const RP_PASS_MOBIL_OWNER_POOL = 156000; // 40% dari Rp390.000 (Rp5.200/sesi)
+const RP_PASS_MOBIL_JUKIR_POOL = 117000; // 30% dari Rp390.000 (Rp3.900/sesi)
+const RP_PASS_MOBIL_PLATFORM   = 157000; // 30% (Rp117.000) + Biaya Member & Layanan (Rp40.000)
+const RP_PASS_MOBIL_OWNER_USE  = 5200;   // Alokasi Pemilik per sesi harian (6 jam)
+const RP_PASS_MOBIL_JUKIR_USE  = 3900;   // Alokasi Jukir per sesi harian (6 jam)
+
+// Alias kompatibilitas
+const RP_RUANGPASS_PRICE       = RP_PASS_MOTOR_PRICE;
+const RP_RUANGPASS_OWNER_POOL  = RP_PASS_MOTOR_OWNER_POOL;
+const RP_RUANGPASS_JUKIR_POOL  = RP_PASS_MOTOR_JUKIR_POOL;
+const RP_RUANGPASS_PLATFORM    = RP_PASS_MOTOR_PLATFORM;
+const RP_RUANGPASS_OWNER_USE   = RP_PASS_MOTOR_OWNER_USE;
+const RP_RUANGPASS_JUKIR_USE   = RP_PASS_MOTOR_JUKIR_USE;
+const RP_MIN_WITHDRAW          = 50000;
+
+function getBookingFee(string $vehicleType): int
+{
+    return strtoupper($vehicleType) === 'MOBIL' ? RP_BOOKING_FEE_MOBIL : RP_BOOKING_FEE_MOTOR;
+}
+
+function getMembershipPlan(string $vehicleType): array
+{
+    $vt = strtoupper($vehicleType) === 'MOBIL' ? 'MOBIL' : 'MOTOR';
+    if ($vt === 'MOBIL') {
+        return [
+            'vehicle_type'    => 'MOBIL',
+            'label'           => 'Membership Mobil (30 Hari • 6 Jam/Hari)',
+            'short_label'     => 'Membership Mobil',
+            'price'           => RP_PASS_MOBIL_PRICE,
+            'base_bundle'     => RP_PASS_MOBIL_BASE,
+            'member_fee'      => RP_PASS_MOBIL_MEMBER_FEE,
+            'service_fee'     => RP_PASS_MOBIL_SVC_FEE,
+            'quota'           => RP_RUANGPASS_QUOTA,
+            'daily_hours'     => RP_MEMBERSHIP_DAILY_HRS,
+            'owner_pool'      => RP_PASS_MOBIL_OWNER_POOL,
+            'jukir_pool'      => RP_PASS_MOBIL_JUKIR_POOL,
+            'platform_margin' => RP_PASS_MOBIL_PLATFORM,
+            'owner_per_use'   => RP_PASS_MOBIL_OWNER_USE,
+            'jukir_per_use'   => RP_PASS_MOBIL_JUKIR_USE,
+        ];
+    }
+    return [
+        'vehicle_type'    => 'MOTOR',
+        'label'           => 'Membership Motor (30 Hari • 6 Jam/Hari)',
+        'short_label'     => 'Membership Motor',
+        'price'           => RP_PASS_MOTOR_PRICE,
+        'base_bundle'     => RP_PASS_MOTOR_BASE,
+        'member_fee'      => RP_PASS_MOTOR_MEMBER_FEE,
+        'service_fee'     => RP_PASS_MOTOR_SVC_FEE,
+        'quota'           => RP_RUANGPASS_QUOTA,
+        'daily_hours'     => RP_MEMBERSHIP_DAILY_HRS,
+        'owner_pool'      => RP_PASS_MOTOR_OWNER_POOL,
+        'jukir_pool'      => RP_PASS_MOTOR_JUKIR_POOL,
+        'platform_margin' => RP_PASS_MOTOR_PLATFORM,
+        'owner_per_use'   => RP_PASS_MOTOR_OWNER_USE,
+        'jukir_per_use'   => RP_PASS_MOTOR_JUKIR_USE,
+    ];
+}
 
 function getDB(): PDO
 {
@@ -131,11 +203,13 @@ function getDefaultUserIdByRole(PDO $pdo, string $role): int
 }
 
 /**
- * Single Source of Truth perhitungan bagi hasil 40:30:30 + Booking Fee Rp1.000 (Tabel 10.1) & RuangPass Rp50.000
+ * Single Source of Truth perhitungan bagi hasil 40:30:30 + Booking Fee (Motor Rp1.000 / Mobil Rp2.000)
+ * & Membership Bulanan (Motor Rp210.000 [Rp2.400/Rp1.800 per sesi] & Mobil Rp430.000 [Rp5.200/Rp3.900 per sesi])
  */
-function calculateSplitServer(int $baseParkingTariff, int $overstayFee, int $platformFeeApplied, bool $usedRuangPass): array
+function calculateSplitServer(int $baseParkingTariff, int $overstayFee, int $platformFeeApplied, bool $usedRuangPass, string $vehicleType = 'MOTOR'): array
 {
     if ($usedRuangPass) {
+        $plan = getMembershipPlan($vehicleType);
         $ovLandowner = (int)round($overstayFee * 0.4);
         $ovJukir     = (int)round($overstayFee * 0.3);
         $ovPlatform  = (int)round($overstayFee * 0.3);
@@ -145,11 +219,14 @@ function calculateSplitServer(int $baseParkingTariff, int $overstayFee, int $pla
             'total_parking_tariff' => $overstayFee,
             'platform_fee'         => 0,
             'total_user_paid'      => $overstayFee,
-            'share_landowner'      => RP_RUANGPASS_OWNER_USE + $ovLandowner,
-            'share_jukir'          => RP_RUANGPASS_JUKIR_USE + $ovJukir,
+            'share_landowner'      => $plan['owner_per_use'] + $ovLandowner,
+            'share_jukir'          => $plan['jukir_per_use'] + $ovJukir,
             'platform_commission'  => $ovPlatform,
             'share_platform'       => $ovPlatform,
+            'pool_landowner_base'  => $plan['owner_per_use'],
+            'pool_jukir_base'      => $plan['jukir_per_use'],
             'used_ruangpass'       => true,
+            'vehicle_type'         => $plan['vehicle_type'],
         ];
     }
 
@@ -171,6 +248,7 @@ function calculateSplitServer(int $baseParkingTariff, int $overstayFee, int $pla
         'platform_commission'  => $platformCommission,
         'share_platform'       => $sharePlatform,
         'used_ruangpass'       => false,
+        'vehicle_type'         => strtoupper($vehicleType) === 'MOBIL' ? 'MOBIL' : 'MOTOR',
     ];
 }
 
