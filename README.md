@@ -63,5 +63,6 @@ Tersedia juga tombol **Akses Cepat 1-Klik** langsung pada halaman Login:
 
 ---
 
-## Arsip Prototype & Laporan UAS
-Seluruh file purwarupa statis (`index.html`) dan dokumen laporan HTML UAS tersimpan di folder `Prototype dan Laporan/`.
+## Tautan Purwarupa Interaktif (GitHub Pages)
+Untuk melihat versi purwarupa antarmuka daring (*standalone prototype*) tanpa instalasi lokal, kunjungi:  
+https://marcell151.github.io/Technopreneurship-Ruangparkir-Prototype/
