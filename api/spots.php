@@ -8,6 +8,61 @@ require_once __DIR__ . '/../config/database.php';
 $pdo = getDB();
 $action = $_GET['action'] ?? 'list';
 
+function getSpotRequestData(): array
+{
+    $ct = strtolower((string)($_SERVER['CONTENT_TYPE'] ?? ''));
+    if (str_contains($ct, 'multipart/form-data') || !empty($_POST) || !empty($_FILES)) {
+        return $_POST;
+    }
+    return getJsonBody();
+}
+
+function handleSpotPhotoUpload(string $fieldName = 'photo'): ?string
+{
+    if (!isset($_FILES[$fieldName]) || !is_array($_FILES[$fieldName])) {
+        return null;
+    }
+    $f = $_FILES[$fieldName];
+    $err = (int)($f['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($err === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if ($err !== UPLOAD_ERR_OK) {
+        jsonResponse(['ok' => false, 'message' => 'Gagal mengunggah foto lokasi (kode error: ' . $err . ').'], 422);
+    }
+    $size = (int)($f['size'] ?? 0);
+    if ($size <= 0 || $size > 5 * 1024 * 1024) {
+        jsonResponse(['ok' => false, 'message' => 'Ukuran foto lokasi maksimal 5 MB.'], 422);
+    }
+    $tmp = (string)($f['tmp_name'] ?? '');
+    $imgInfo = @getimagesize($tmp);
+    if ($imgInfo === false || empty($imgInfo['mime'])) {
+        jsonResponse(['ok' => false, 'message' => 'File yang diunggah bukan gambar yang valid (gunakan JPG, PNG, atau WebP).'], 422);
+    }
+    $mimeMap = [
+        'image/jpeg' => 'jpg',
+        'image/png'  => 'png',
+        'image/webp' => 'webp',
+    ];
+    $mime = strtolower((string)$imgInfo['mime']);
+    if (!isset($mimeMap[$mime])) {
+        jsonResponse(['ok' => false, 'message' => 'Format foto harus JPG, PNG, atau WebP.'], 422);
+    }
+    $ext = $mimeMap[$mime];
+    $uploadDir = __DIR__ . '/../assets/uploads';
+    if (!is_dir($uploadDir) && !@mkdir($uploadDir, 0775, true)) {
+        jsonResponse(['ok' => false, 'message' => 'Folder penyimpanan foto (assets/uploads) tidak dapat dibuat.'], 500);
+    }
+    $filename = 'spot_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+    $dest = $uploadDir . '/' . $filename;
+    if (!@move_uploaded_file($tmp, $dest)) {
+        if (!@copy($tmp, $dest)) {
+            jsonResponse(['ok' => false, 'message' => 'Gagal menyimpan file foto lokasi ke server.'], 500);
+        }
+    }
+    return './assets/uploads/' . $filename;
+}
+
 try {
     if ($action === 'list') {
         $rows = $pdo->query(
@@ -112,20 +167,27 @@ try {
         if ($user['role'] !== 'LANDOWNER') {
             jsonResponse(['ok' => false, 'message' => 'Hanya akun Pemilik Lahan yang dapat mendaftarkan garasi baru.'], 403);
         }
-        $data = getJsonBody();
+        $data = getSpotRequestData();
         $name        = trim((string)($data['name'] ?? ''));
         $address     = trim((string)($data['address'] ?? ''));
         $accessNote  = trim((string)($data['access_note'] ?? $address));
         $slotsCar    = max(0, (int)($data['slots_car'] ?? 2));
         $slotsBike   = max(0, (int)($data['slots_bike'] ?? 5));
         $attendantId = (int)($data['attendant_id'] ?? 0);
-        $facilities  = is_array($data['facilities'] ?? null) && count($data['facilities']) > 0
-            ? array_values(array_filter(array_map('trim', $data['facilities'])))
+        $rawFac      = $data['facilities'] ?? null;
+        if (is_string($rawFac) && $rawFac !== '') {
+            $decodedFac = json_decode($rawFac, true);
+            $rawFac = is_array($decodedFac) ? $decodedFac : array_map('trim', explode(',', $rawFac));
+        }
+        $facilities  = is_array($rawFac) && count($rawFac) > 0
+            ? array_values(array_filter(array_map('trim', $rawFac)))
             : ['Mitra Terverifikasi', 'Dijaga Jukir', 'Akses Mudah'];
 
         if ($name === '' || $address === '' || ($slotsCar + $slotsBike) <= 0) {
             jsonResponse(['ok' => false, 'message' => 'Nama lahan, alamat, dan minimal 1 slot wajib diisi.'], 422);
         }
+
+        $uploadedPhoto = handleSpotPhotoUpload('photo');
 
         // Ambil petugas juru parkir valid dari database
         if ($attendantId > 0) {
@@ -154,6 +216,11 @@ try {
         $lat = isset($data['lat']) && is_numeric($data['lat']) ? (float)$data['lat'] : $defCoord[0];
         $lng = isset($data['lng']) && is_numeric($data['lng']) ? (float)$data['lng'] : $defCoord[1];
 
+        $photoUrl = $uploadedPhoto
+            ?: (trim((string)($data['photo_url'] ?? '')) !== ''
+                ? trim((string)$data['photo_url'])
+                : ('./assets/spots/spot-' . (($cnt % 8) + 1) . '.jpg'));
+
         $stmt = $pdo->prepare(
             'INSERT INTO parking_spots
              (landowner_id, attendant_id, name, short_name, category, address, access_note, distance_m,
@@ -177,7 +244,7 @@ try {
             $jukirLabel,
             $jukirPhone,
             json_encode($facilities, JSON_UNESCAPED_UNICODE),
-            'https://images.unsplash.com/photo-1590674899484-d5640e854abe?w=800&auto=format&fit=crop&q=80',
+            $photoUrl,
             $pos[0],
             $pos[1],
             $lat,
@@ -191,9 +258,10 @@ try {
         }
 
         jsonResponse([
-            'ok'      => true,
-            'spot_id' => $newSpotId,
-            'message' => 'Lahan "' . $name . '" berhasil didaftarkan dan langsung tampil pada peta Pengemudi!',
+            'ok'        => true,
+            'spot_id'   => $newSpotId,
+            'photo_url' => $photoUrl,
+            'message'   => 'Lahan "' . $name . '" berhasil didaftarkan dan langsung tampil pada peta Pengemudi!',
         ], 201);
     }
 
@@ -226,7 +294,7 @@ try {
         if ($user['role'] !== 'LANDOWNER') {
             jsonResponse(['ok' => false, 'message' => 'Hanya Pemilik Lahan yang dapat memperbarui data garasi.'], 403);
         }
-        $data = getJsonBody();
+        $data = getSpotRequestData();
         $spotId      = (int)($data['spot_id'] ?? 0);
         $name        = trim((string)($data['name'] ?? ''));
         $address     = trim((string)($data['address'] ?? ''));
@@ -251,6 +319,9 @@ try {
                 'message' => 'Kuota tidak boleh lebih kecil dari kendaraan yang sedang terparkir (' . $cur['occupied_car'] . ' mobil, ' . $cur['occupied_bike'] . ' motor).',
             ], 422);
         }
+
+        $uploadedPhoto = handleSpotPhotoUpload('photo');
+        $photoUrl = $uploadedPhoto ?: (string)$cur['photo_url'];
 
         $realAttId  = $cur['attendant_id'] ? (int)$cur['attendant_id'] : null;
         $jukirLabel = $cur['jukir_label'];
@@ -279,7 +350,7 @@ try {
         $upd = $pdo->prepare(
             'UPDATE parking_spots
              SET name = ?, short_name = ?, category = ?, address = ?, access_note = ?,
-                 slots_car = ?, slots_bike = ?, attendant_id = ?, jukir_label = ?, jukir_phone = ?
+                 slots_car = ?, slots_bike = ?, attendant_id = ?, jukir_label = ?, jukir_phone = ?, photo_url = ?
              WHERE id = ? AND landowner_id = ?'
         );
         $upd->execute([
@@ -293,11 +364,16 @@ try {
             $realAttId,
             $jukirLabel,
             $jukirPhone,
+            $photoUrl,
             $spotId,
             $user['id'],
         ]);
 
-        jsonResponse(['ok' => true, 'message' => 'Data garasi "' . $name . '" & penugasan Juru Parkir berhasil diperbarui!']);
+        jsonResponse([
+            'ok'        => true,
+            'photo_url' => $photoUrl,
+            'message'   => 'Data garasi "' . $name . '" & penugasan Juru Parkir berhasil diperbarui!',
+        ]);
     }
 
     if ($action === 'update_quota') {

@@ -2,6 +2,10 @@
 .env
 .env.local
 
+# Temporary user-uploaded spot photos (keep folder tracked via .gitkeep)
+assets/uploads/*
+!assets/uploads/.gitkeep
+
 # OS & Editor files
 .DS_Store
 Thumbs.db

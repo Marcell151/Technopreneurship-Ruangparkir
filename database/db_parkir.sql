@@ -279,7 +279,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'Masuk 30m dari Jl. Soekarno Hatta tepat sebelah minimarket, pagar hijau tua berplang resmi RuangParkir.',
  180, 5, 12, 2, 2, 3000, 8000, 'Slamet Riyadi (ID: JK-01)', '0878-9988-7766',
  '["CCTV 24 Jam","Kanopi Beratap","Akses Jalan Lebar","Dijaga Jukir Resmi"]',
- 'https://images.unsplash.com/photo-1590674899484-d5640e854abe?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-1.jpg',
  '35%', '18%', -7.9438000, 112.6164000, 4.92, 48, 1),
 
 (2, 9, 13, 'Halaman Bu Rina — MT Haryono Dinoyo (Dekat UB)', 'Halaman Bu Rina', 'Mobil',
@@ -287,7 +287,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'Masuk Gang VIII seberang gerbang barat UB, rumah berkanopi abu-abu 45m dari jalan raya.',
  320, 4, 10, 0, 1, 3000, 8000, 'Bagus Prakoso (ID: JK-02)', '0878-1122-3301',
  '["Gerbang Tertutup","Penerangan LED","Dijaga Jukir Resmi","Lantai Paving"]',
- 'https://images.unsplash.com/photo-1506521781263-d8422e82f27a?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-2.jpg',
  '46%', '30%', -7.9472000, 112.6122000, 4.85, 34, 1),
 
 (3, 10, 14, 'Lahan Parkir Pak Hendra — Jl. Merbabu No. 18', 'Lahan Merbabu', 'Motor',
@@ -295,7 +295,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'Halaman samping rumah nomor 18 dekat deretan kafe & kuliner Merbabu, khusus sepeda motor.',
  540, 0, 16, 0, 0, 3000, 8000, 'Dedi Kurniawan (ID: JK-03)', '0878-1122-3302',
  '["Khusus Roda Dua","Kanopi Penuh","Penerangan Terang","Dekat Pusat Kuliner"]',
- 'https://images.unsplash.com/photo-1568605117036-5fe5e7bab0b7?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-3.jpg',
  '65%', '58%', -7.9708000, 112.6256000, 4.80, 29, 1),
 
 (4, 11, 15, 'Pelataran Ruko Bu Siti — Kayutangan Heritage', 'Ruko Kayutangan', 'Mobil',
@@ -303,7 +303,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'Akses masuk melalui sisi samping ruko batik Kayutangan, muat mobil MPV/SUV & motor.',
  820, 6, 15, 0, 0, 3000, 8000, 'Eko Prasetyo (ID: JK-04)', '0878-1122-3303',
  '["CCTV 24 Jam","Akses Utama Lebar","Dekat Kayutangan","Dijaga Jukir Resmi"]',
- 'https://images.unsplash.com/photo-1573348722427-f1d6819fdf98?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-4.jpg',
  '74%', '66%', -7.9814000, 112.6305000, 4.90, 52, 1),
 
 (5, 12, 16, 'Garasi Pak Agus — Jl. Veteran No. 29 (UM & UB)', 'Garasi Veteran', 'Mobil',
@@ -311,7 +311,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'Seberang gerbang selatan UB / dekat Matos & UM, akses masuk rata bebas banjir.',
  490, 4, 12, 0, 0, 3000, 8000, 'Wahyu Hidayat (ID: JK-05)', '0878-1122-3304',
  '["Dekat Kampus UM & UB","Kanopi Beratap","CCTV 24 Jam","Dijaga Jukir Resmi"]',
- 'https://images.unsplash.com/photo-1470224114660-3f6686c562eb?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-5.jpg',
  '54%', '42%', -7.9554000, 112.6152000, 4.88, 27, 1),
 
 (6, 12, 16, 'Halaman Griya Damai — Sigura-gura Barat No. 14', 'Griya Sigura', 'Motor',
@@ -319,7 +319,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'Halaman rumah pagar hitam 50m dari pertigaan Sigura-gura, sangat cocok untuk komuter motor.',
  610, 0, 18, 0, 0, 3000, 8000, 'Wahyu Hidayat (ID: JK-05)', '0878-1122-3304',
  '["Khusus Roda Dua","CCTV 24 Jam","Kanopi Penuh","Akses 24 Jam"]',
- 'https://images.unsplash.com/photo-1558981806-ec527fa84c39?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-6.jpg',
  '56%', '22%', -7.9578000, 112.6075000, 4.86, 23, 1),
 
 (7, 2, 3, 'Garasi Ruko Pak Budi II — Polinema Soehat Blok C-7', 'Ruko Polinema', 'Mobil',
@@ -327,7 +327,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  '150m utara gerbang Polinema, pelataran ruko berpaving luas & mudah manuver.',
  290, 5, 10, 0, 0, 3000, 8000, 'Slamet Riyadi (ID: JK-01)', '0878-9988-7766',
  '["Dekat Polinema","Lantai Paving Luas","Penerangan LED","Dijaga Jukir Resmi"]',
- 'https://images.unsplash.com/photo-1590674899484-d5640e854abe?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-7.jpg',
  '28%', '34%', -7.9395000, 112.6198000, 4.91, 19, 1),
 
 (8, 9, 13, 'Lahan Parkir Bu Rina II — Raya Dieng No. 34', 'Lahan Dieng', 'Mobil',
@@ -335,7 +335,7 @@ INSERT INTO `parking_spots` (`id`, `landowner_id`, `attendant_id`, `name`, `shor
  'Halaman depan paviliun Jl. Raya Dieng dekat kawasan kafe & kuliner Dieng, akses langsung jalan utama.',
  940, 4, 10, 0, 0, 3000, 8000, 'Bagus Prakoso (ID: JK-02)', '0878-1122-3301',
  '["Akses Jalan Utama","Kanopi Beratap","CCTV 24 Jam","Dijaga Jukir Resmi"]',
- 'https://images.unsplash.com/photo-1506521781263-d8422e82f27a?w=700&auto=format&fit=crop&q=80',
+ './assets/spots/spot-8.jpg',
  '70%', '26%', -7.9735000, 112.6104000, 4.84, 21, 1);
 
 -- POS JAGA AKTIF DEFAULT UNTUK MASING-MASING JURU PARKIR (DAPAT DIGANTI SAAT ROLLING SHIFT)

@@ -247,17 +247,20 @@ function autoScaleDevice() {
 // API CLIENT HELPER (PHP 8 + MYSQL db_parkir — NO CACHE)
 // ==========================================
 async function apiRequest(url, options = {}) {
+  const isFormData = (typeof FormData !== 'undefined') && (options.body instanceof FormData);
+  const baseHeaders = isFormData
+    ? { 'Cache-Control': 'no-cache' }
+    : { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' };
   const cfg = {
     credentials: 'same-origin',
     cache: 'no-store',
+    ...options,
     headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-cache',
+      ...baseHeaders,
       ...(options.headers || {})
-    },
-    ...options
+    }
   };
-  if (cfg.body && typeof cfg.body !== 'string') {
+  if (cfg.body && !isFormData && typeof cfg.body !== 'string') {
     cfg.body = JSON.stringify(cfg.body);
   }
   const sep = url.includes('?') ? '&' : '?';
@@ -299,7 +302,7 @@ function buildLiveSyncFingerprint() {
     hSig: state.historyList.slice(0, 6).map(h => `${h.id}:${h.status}:${h.cost}:${h.isRated ? 1 : 0}`).join('|'),
     wqSig: state.waitingQueue.map(w => `${w.id}:${w.status}`).join('|'),
     pvSig: state.parkedVehicles.map(v => `${v.id}:${v.status}`).join('|'),
-    spSig: state.spots.map(s => `${s.id}:${s.isOpen ? 1 : 0}:${s.occupiedCar}:${s.occupiedBike}:${s.reviews}`).join('|'),
+    spSig: state.spots.map(s => `${s.id}:${s.isOpen ? 1 : 0}:${s.occupiedCar}:${s.occupiedBike}:${s.reviews}:${s.photo || ''}`).join('|'),
     wlLen: state.walletLogs.length,
     wdLen: state.withdrawals.length,
     ownRev: state.todayRevenue,
@@ -380,12 +383,66 @@ async function runLiveBackgroundSync(forceRender = false) {
   }
 }
 
+let remindedBookingCode = null;
+
+function buildTicketTimeReminderHtml(ticket, elapsedSec) {
+  if (!ticket || ticket.status !== 'ACTIVE') return '';
+  const limitHours = ticket.usedRuangPass ? 6 : 3;
+  const limitSec = limitHours * 3600;
+  const sec = Math.max(0, Number(elapsedSec) || 0);
+  if (sec > limitSec) {
+    const overSec = sec - limitSec;
+    const overHours = Math.ceil(overSec / 3600);
+    const estFee = overHours * 1000;
+    return `
+      <div class="mt-3 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-left">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold text-rose-800">⚠️ Batas ${limitHours} Jam Terlampaui (+${overHours} Jam)</span>
+          <span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">+${formatIDR(estFee)}</span>
+        </div>
+        <p class="text-[10.5px] text-rose-700 mt-1 leading-relaxed">
+          Durasi melewati batas flat ${limitHours} jam sebesar <strong>${formatDuration(overSec)}</strong>. Biaya <em>overstay</em> Rp1.000/jam akan dihitung otomatis saat Scan Keluar oleh Jukir.
+        </p>
+      </div>
+    `;
+  }
+  const remSec = limitSec - sec;
+  if (remSec <= 15 * 60) {
+    const remMin = Math.max(1, Math.ceil(remSec / 60));
+    return `
+      <div class="mt-3 p-3 rounded-2xl bg-amber-50 border border-amber-300 text-left">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold text-amber-900">⏰ Pengingat: Sisa ${remMin} Menit Lagi!</span>
+          <span class="font-mono text-[11px] font-black text-amber-800">${formatDuration(remSec)}</span>
+        </div>
+        <p class="text-[10.5px] text-amber-800 mt-1 leading-relaxed">
+          Kuota flat ${limitHours} jam Anda hampir habis. Jika melewati batas, tarif tambahan <strong>+Rp1.000/jam</strong> berlaku otomatis saat Scan Keluar.
+        </p>
+      </div>
+    `;
+  }
+  return `
+    <div class="mt-3 px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-200/80 flex items-center justify-between text-[11px]">
+      <span class="text-emerald-800 font-semibold">Sisa Kuota Flat ${limitHours} Jam:</span>
+      <span class="font-mono font-bold text-emerald-700">${formatDuration(remSec)}</span>
+    </div>
+  `;
+}
+
 // Live Argometer Tick (1 second)
 setInterval(() => {
   if (state.activeBooking && state.activeBooking.status === 'ACTIVE') {
     state.parkingSecondsElapsed++;
     const el = document.getElementById('ticket-live-timer');
     if (el) el.innerText = formatDuration(state.parkingSecondsElapsed);
+    const remBox = document.getElementById('ticket-time-reminder');
+    if (remBox) remBox.innerHTML = buildTicketTimeReminderHtml(state.activeBooking, state.parkingSecondsElapsed);
+    const limitSec = (state.activeBooking.usedRuangPass ? 6 : 3) * 3600;
+    const remSec = limitSec - state.parkingSecondsElapsed;
+    if (remSec > 0 && remSec <= 15 * 60 && remindedBookingCode !== state.activeBooking.code) {
+      remindedBookingCode = state.activeBooking.code;
+      showToast(`⏰ Pengingat: Sisa kuota flat tiket #${state.activeBooking.code} tinggal ${Math.ceil(remSec / 60)} menit lagi!`, 'info');
+    }
   }
   if (state.parkedVehicles.length > 0) {
     state.parkedVehicles.forEach(v => {
@@ -2500,6 +2557,7 @@ function renderTicket() {
               <div class="mt-2 pt-2 border-t border-slate-200 flex justify-between text-[11px] text-slate-500">
                 <span>${ticket.usedRuangPass ? 'Batas Harian Membership:' : 'Batas Kuota Flat:'}</span><span class="font-bold text-emerald-700">${ticket.usedRuangPass ? '06:00:00 (Patokan 6 Jam)' : '03:00:00 (Flat 3 Jam)'}</span>
               </div>
+              <div id="ticket-time-reminder">${!isWaiting && !isFinished ? buildTicketTimeReminderHtml(ticket, state.parkingSecondsElapsed) : ''}</div>
             </div>
           </div>
 
@@ -2647,8 +2705,37 @@ async function toggleGarageOpen(garageId) {
   } catch (err) { showToast(err.message, 'error'); }
 }
 
+function previewGaragePhoto(inputEl, previewImgId, labelId) {
+  const file = inputEl?.files?.[0];
+  const imgEl = document.getElementById(previewImgId);
+  const lblEl = document.getElementById(labelId);
+  if (!file) return;
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    showToast('Format foto harus JPG, PNG, atau WebP.', 'error');
+    inputEl.value = '';
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    showToast('Ukuran foto maksimal 5 MB.', 'error');
+    inputEl.value = '';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    if (imgEl) {
+      imgEl.src = ev.target.result;
+      imgEl.classList.remove('hidden');
+    }
+    if (lblEl) {
+      lblEl.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
 async function handleSaveNewGarage(e) {
   e.preventDefault();
+  if (state.isBusy) return;
   const name = (document.getElementById('new_garage_name')?.value || '').trim();
   const address = (document.getElementById('new_garage_address')?.value || '').trim();
   const slots_car = parseInt(document.getElementById('new_garage_car_slots')?.value || '2', 10);
@@ -2656,19 +2743,34 @@ async function handleSaveNewGarage(e) {
   const attendant_id = parseInt(document.getElementById('new_garage_attendant')?.value || '0', 10);
   const latRaw = parseFloat(document.getElementById('new_garage_lat')?.value || '');
   const lngRaw = parseFloat(document.getElementById('new_garage_lng')?.value || '');
-  const body = { name, address, access_note: address, slots_car, slots_bike, attendant_id };
+  const photoInput = document.getElementById('new_garage_photo');
+  const fd = new FormData();
+  fd.append('name', name);
+  fd.append('address', address);
+  fd.append('access_note', address);
+  fd.append('slots_car', String(slots_car));
+  fd.append('slots_bike', String(slots_bike));
+  fd.append('attendant_id', String(attendant_id));
   if (!Number.isNaN(latRaw) && !Number.isNaN(lngRaw)) {
-    body.lat = latRaw;
-    body.lng = lngRaw;
+    fd.append('lat', String(latRaw));
+    fd.append('lng', String(lngRaw));
   }
+  if (photoInput?.files?.[0]) {
+    fd.append('photo', photoInput.files[0]);
+  }
+  state.isBusy = true;
   try {
-    const res = await apiRequest('./api/spots.php?action=create', { method: 'POST', body });
+    const res = await apiRequest('./api/spots.php?action=create', { method: 'POST', body: fd });
     state.addGarageModal = false;
     await refreshAllData();
     lastSyncFingerprint = buildLiveSyncFingerprint();
     notifyCrossTabMutation('spot_created');
     showToast(res.message);
-  } catch (err) { showToast(err.message, 'error'); }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.isBusy = false;
+  }
 }
 
 function fillNewGarageGps() {
@@ -2699,11 +2801,23 @@ async function handleSaveEditQuota(e) {
   const slots_car = parseInt(document.getElementById('edit_quota_car')?.value || '0', 10);
   const slots_bike = parseInt(document.getElementById('edit_quota_bike')?.value || '0', 10);
   const attendant_id = parseInt(document.getElementById('edit_garage_attendant')?.value || '0', 10);
+  const photoInput = document.getElementById('edit_garage_photo');
+  const fd = new FormData();
+  fd.append('spot_id', String(g.id));
+  fd.append('name', name);
+  fd.append('address', address);
+  fd.append('access_note', access_note);
+  fd.append('slots_car', String(slots_car));
+  fd.append('slots_bike', String(slots_bike));
+  fd.append('attendant_id', String(attendant_id));
+  if (photoInput?.files?.[0]) {
+    fd.append('photo', photoInput.files[0]);
+  }
   state.isBusy = true;
   try {
     const res = await apiRequest('./api/spots.php?action=update', {
       method: 'POST',
-      body: { spot_id: g.id, name, address, access_note, slots_car, slots_bike, attendant_id }
+      body: fd
     });
     state.editQuotaGarage = null;
     await refreshAllData();
@@ -2834,32 +2948,35 @@ function renderLandownerManage() {
 
         <div class="${mob ? 'space-y-3' : 'grid md:grid-cols-2 gap-4'}">
           ${state.myGarages.map(g => `
-            <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/80 space-y-3">
-              <div class="flex justify-between items-start gap-2">
-                <div>
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <h4 class="font-bold text-slate-900 text-sm">${g.name}</h4>
-                    <span class="px-2 py-0.5 text-[10px] font-semibold rounded ${g.isOpen ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}">${g.isOpen ? 'Buka' : 'Tutup'}</span>
+            <div class="bg-white rounded-2xl overflow-hidden shadow-xs border border-slate-200/80 flex flex-col">
+              <div class="relative h-36 bg-slate-100 overflow-hidden">
+                <img src="${escHtml(g.photo || './assets/spots/spot-1.jpg')}" alt="${escHtml(g.name)}" class="w-full h-full object-cover">
+                <span class="absolute top-2.5 right-2.5 px-2.5 py-0.5 text-[10px] font-bold rounded-full shadow-xs ${g.isOpen ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}">${g.isOpen ? '● Buka' : '● Tutup'}</span>
+              </div>
+              <div class="p-4 space-y-3 flex-1 flex flex-col justify-between">
+                <div class="flex justify-between items-start gap-2">
+                  <div>
+                    <h4 class="font-bold text-slate-900 text-sm">${escHtml(g.name)}</h4>
+                    <p class="text-xs text-slate-500 mt-0.5">${escHtml(g.address)}</p>
+                    <p class="text-[11px] text-emerald-700 font-semibold mt-1">Petugas Jukir: ${escHtml(g.jukirName || 'Belum ditugaskan')}</p>
                   </div>
-                  <p class="text-xs text-slate-500 mt-0.5">${escHtml(g.address)}</p>
-                  <p class="text-[11px] text-emerald-700 font-semibold mt-1">Petugas Jukir: ${escHtml(g.jukirName || 'Belum ditugaskan')}</p>
                 </div>
-              </div>
-              <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-100">
-                <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                  <div class="text-slate-400 text-[10px]">Slot Mobil</div>
-                  <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedCar} / ${g.slotsCar} Terpakai</div>
-                  <div class="text-[10px] text-emerald-600 font-semibold">${formatIDR(g.priceFlatCar)} / 3 Jam</div>
+                <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-100">
+                  <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                    <div class="text-slate-400 text-[10px]">Slot Mobil</div>
+                    <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedCar} / ${g.slotsCar} Terpakai</div>
+                    <div class="text-[10px] text-emerald-600 font-semibold">${formatIDR(g.priceFlatCar)} / 3 Jam</div>
+                  </div>
+                  <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                    <div class="text-slate-400 text-[10px]">Slot Motor</div>
+                    <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedBike} / ${g.slotsBike} Terpakai</div>
+                    <div class="text-[10px] text-emerald-600 font-semibold">${formatIDR(g.priceFlatBike)} / 3 Jam</div>
+                  </div>
                 </div>
-                <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                  <div class="text-slate-400 text-[10px]">Slot Motor</div>
-                  <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedBike} / ${g.slotsBike} Terpakai</div>
-                  <div class="text-[10px] text-emerald-600 font-semibold">${formatIDR(g.priceFlatBike)} / 3 Jam</div>
+                <div class="flex gap-2 pt-1">
+                  <button onclick="toggleGarageOpen(${g.id})" class="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer">${g.isOpen ? 'Tutup Sementara' : 'Buka Garasi'}</button>
+                  <button onclick="state.editQuotaGarage = state.myGarages.find(x => x.id === ${g.id}); render();" class="px-3.5 py-2 bg-slate-900 hover:bg-black text-white text-xs font-semibold rounded-xl cursor-pointer">Edit &amp; Foto</button>
                 </div>
-              </div>
-              <div class="flex gap-2 pt-1">
-                <button onclick="toggleGarageOpen(${g.id})" class="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer">${g.isOpen ? 'Tutup Sementara' : 'Buka Garasi'}</button>
-                <button onclick="state.editQuotaGarage = state.myGarages.find(x => x.id === ${g.id}); render();" class="px-3.5 py-2 bg-slate-900 hover:bg-black text-white text-xs font-semibold rounded-xl cursor-pointer">Edit Garasi &amp; Jukir</button>
               </div>
             </div>
           `).join('')}
@@ -2876,13 +2993,22 @@ function renderLandownerManage() {
 function renderAddGarageModal() {
   if (!state.addGarageModal) return '';
   return `
-    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative">
-        <button onclick="state.addGarageModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+    <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-md text-left shadow-2xl relative max-h-[92dvh] overflow-y-auto">
+        <button type="button" onclick="state.addGarageModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
         <h3 class="text-base font-bold text-slate-900">Form Pendaftaran Lahan Baru</h3>
         <form onsubmit="handleSaveNewGarage(event)" class="space-y-3 mt-4 text-xs">
           <div><label class="block font-semibold text-slate-700 mb-1">Nama Garasi / Lahan *</label><input id="new_garage_name" type="text" placeholder="Contoh: Halaman Bu Siti" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
           <div><label class="block font-semibold text-slate-700 mb-1">Alamat Lengkap &amp; Patokan Gang *</label><textarea id="new_garage_address" rows="2" placeholder="Jl. Bunga Cengkeh No. 22, Lowokwaru" required class="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium"></textarea></div>
+          <div class="p-3 bg-slate-50 border border-dashed border-slate-300 rounded-xl space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label for="new_garage_photo" class="font-semibold text-slate-700">Foto Lokasi Garasi (JPG/PNG/WebP)</label>
+              <span class="text-[10px] text-emerald-700 font-semibold">Maks. 5 MB</span>
+            </div>
+            <img id="new_garage_photo_preview" src="" alt="Pratinjau foto garasi" class="hidden w-full h-32 object-cover rounded-lg border border-slate-200">
+            <input id="new_garage_photo" type="file" accept="image/jpeg,image/png,image/webp" onchange="previewGaragePhoto(this, 'new_garage_photo_preview', 'new_garage_photo_label')" class="block w-full text-[11px] text-slate-600 file:mr-2.5 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[11px] file:font-bold file:bg-slate-900 file:text-white hover:file:bg-black cursor-pointer">
+            <p id="new_garage_photo_label" class="text-[10px] text-slate-500">Unggah foto fisik garasi/gerbang agar pengemudi mudah mengenali lokasi saat tiba.</p>
+          </div>
           <div class="grid grid-cols-2 gap-2">
             <div><label class="block font-semibold text-slate-700 mb-1">Slot Mobil *</label><input id="new_garage_car_slots" type="number" min="0" max="50" value="3" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
             <div><label class="block font-semibold text-slate-700 mb-1">Slot Motor *</label><input id="new_garage_bike_slots" type="number" min="0" max="100" value="6" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
@@ -2919,12 +3045,21 @@ function renderEditQuotaModal() {
     <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div class="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-md text-left shadow-2xl relative max-h-[92dvh] overflow-y-auto">
         <button type="button" onclick="state.editQuotaGarage = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
-        <h3 class="text-base font-bold text-slate-900">Edit Garasi &amp; Penugasan Jukir</h3>
+        <h3 class="text-base font-bold text-slate-900">Edit Garasi, Foto &amp; Penugasan Jukir</h3>
         <p class="text-[11px] text-slate-500 mt-0.5">Terparkir saat ini: ${g.occupiedCar} mobil, ${g.occupiedBike} motor</p>
         <form onsubmit="handleSaveEditQuota(event)" class="space-y-3 mt-4 text-xs">
           <div><label class="block font-semibold text-slate-700 mb-1">Nama Garasi / Lahan *</label><input id="edit_garage_name" type="text" required value="${escHtml(g.name)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
           <div><label class="block font-semibold text-slate-700 mb-1">Alamat Lengkap *</label><input id="edit_garage_address" type="text" required value="${escHtml(g.address)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
           <div><label class="block font-semibold text-slate-700 mb-1">Patokan Akses Gang</label><input id="edit_garage_access" type="text" value="${escHtml(g.accessNote || g.address)}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+          <div class="p-3 bg-slate-50 border border-dashed border-slate-300 rounded-xl space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label for="edit_garage_photo" class="font-semibold text-slate-700">Foto Lokasi Garasi (Opsional Ganti)</label>
+              <span class="text-[10px] text-emerald-700 font-semibold">JPG/PNG/WebP</span>
+            </div>
+            <img id="edit_garage_photo_preview" src="${escHtml(g.photo || './assets/spots/spot-1.jpg')}" alt="Foto garasi saat ini" class="w-full h-32 object-cover rounded-lg border border-slate-200">
+            <input id="edit_garage_photo" type="file" accept="image/jpeg,image/png,image/webp" onchange="previewGaragePhoto(this, 'edit_garage_photo_preview', 'edit_garage_photo_label')" class="block w-full text-[11px] text-slate-600 file:mr-2.5 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[11px] file:font-bold file:bg-slate-900 file:text-white hover:file:bg-black cursor-pointer">
+            <p id="edit_garage_photo_label" class="text-[10px] text-slate-500">Biarkan kosong bila tidak ingin mengganti foto saat ini.</p>
+          </div>
           <div class="grid grid-cols-2 gap-2">
             <div><label class="block font-semibold text-slate-700 mb-1">Total Slot Mobil (min. ${g.occupiedCar})</label><input id="edit_quota_car" type="number" min="${g.occupiedCar}" max="50" value="${g.slotsCar}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
             <div><label class="block font-semibold text-slate-700 mb-1">Total Slot Motor (min. ${g.occupiedBike})</label><input id="edit_quota_bike" type="number" min="${g.occupiedBike}" max="100" value="${g.slotsBike}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>

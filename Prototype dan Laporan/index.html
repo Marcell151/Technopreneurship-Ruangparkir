@@ -271,6 +271,7 @@
         occupiedBike: 1,
         priceFlatCar: 8000,
         priceFlatBike: 3000,
+        photo: './assets/spots/spot-1.jpg',
         isOpen: true
       }
     ];
@@ -297,7 +298,7 @@
         jukirPhone: '0878-9988-7766',
         accessNote: 'Masuk 30m dari Jl. Soekarno Hatta sebelah minimarket, pagar hijau berplang resmi RuangParkir.',
         facilities: ['CCTV 24 Jam', 'Kanopi Beratap', 'Akses Jalan Lebar', 'Dijaga Jukir'],
-        photo: 'https://images.unsplash.com/photo-1590674899484-d5640e854abe?w=600&auto=format&fit=crop&q=80',
+        photo: './assets/spots/spot-1.jpg',
         top: '35%',
         left: '18%'
       },
@@ -322,7 +323,7 @@
         jukirPhone: '0878-1122-3301',
         accessNote: 'Masuk Gang VIII seberang gerbang barat UB, rumah kanopi abu-abu 40m dari jalan utama.',
         facilities: ['Dijaga Jukir', 'Akses 24 Jam', 'Lantai Paving'],
-        photo: 'https://images.unsplash.com/photo-1506521781263-d8422e82f27a?w=600&auto=format&fit=crop&q=80',
+        photo: './assets/spots/spot-2.jpg',
         top: '56%',
         left: '52%'
       },
@@ -347,7 +348,7 @@
         jukirPhone: '0878-1122-3302',
         accessNote: 'Halaman samping Jl. Merbabu No. 18 dekat pusat kuliner, khusus kendaraan roda dua.',
         facilities: ['Khusus Roda Dua', 'Penerangan Terang', 'Dekat Pusat Kuliner'],
-        photo: 'https://images.unsplash.com/photo-1568605117036-5fe5e7bab0b7?w=600&auto=format&fit=crop&q=80',
+        photo: './assets/spots/spot-3.jpg',
         top: '28%',
         left: '48%'
       }
@@ -505,12 +506,55 @@
       ]
     };
 
+    function buildProtoTimeReminderHtml(ticket, elapsedSec) {
+      if (!ticket || state.ticketStatus !== 'ACTIVE') return '';
+      const limitHours = ticket.usedRuangPass ? 6 : 3;
+      const limitSec = limitHours * 3600;
+      const sec = Math.max(0, Number(elapsedSec) || 0);
+      if (sec > limitSec) {
+        const overSec = sec - limitSec;
+        const overHours = Math.ceil(overSec / 3600);
+        return `
+          <div class="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-left">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10.5px] font-extrabold text-rose-800">⚠️ Batas ${limitHours} Jam Terlampaui (+${overHours} Jam)</span>
+              <span class="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-bold">+${formatIDR(overHours * 1000)}</span>
+            </div>
+            <p class="text-[10px] text-rose-700 mt-1 leading-relaxed">Biaya <em>overstay</em> Rp1.000/jam dihitung otomatis saat Jukir melakukan Scan Keluar.</p>
+          </div>
+        `;
+      }
+      const remSec = limitSec - sec;
+      if (remSec <= 15 * 60) {
+        const remMin = Math.max(1, Math.ceil(remSec / 60));
+        return `
+          <div class="mt-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-left">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10.5px] font-extrabold text-amber-900">⏰ Pengingat: Sisa ${remMin} Menit Lagi!</span>
+              <span class="font-mono text-[10.5px] font-black text-amber-800">${formatDuration(remSec)}</span>
+            </div>
+            <p class="text-[10px] text-amber-800 mt-1 leading-relaxed">Batas flat ${limitHours} jam hampir habis (+Rp1.000/jam bila melewati batas).</p>
+          </div>
+        `;
+      }
+      return `
+        <div class="mt-2.5 px-2.5 py-1.5 rounded-xl bg-emerald-50/80 border border-emerald-200/80 flex items-center justify-between text-[10.5px]">
+          <span class="text-emerald-800 font-semibold">Sisa Kuota Flat ${limitHours} Jam:</span>
+          <span class="font-mono font-bold text-emerald-700">${formatDuration(remSec)}</span>
+        </div>
+      `;
+    }
+
     // Live Argometer Loop
     setInterval(() => {
       if (state.ticketStatus === 'ACTIVE') {
         state.parkingSecondsElapsed++;
         const el = document.getElementById('ticket-live-timer');
         if (el) el.innerText = formatDuration(state.parkingSecondsElapsed);
+        const remEl = document.getElementById('ticket-time-reminder');
+        if (remEl && state.activeBooking) {
+          remEl.innerHTML = buildProtoTimeReminderHtml(state.activeBooking, state.parkingSecondsElapsed);
+        }
       }
     }, 1000);
 
@@ -1977,6 +2021,7 @@
                   <span>${ticket.usedRuangPass ? 'Batas Harian Membership:' : 'Batas Waktu Kuota Flat:'}</span>
                   <span class="font-bold text-emerald-700">${ticket.usedRuangPass ? '06:00:00 (Patokan 6 Jam)' : '03:00:00 (Flat 3 Jam)'}</span>
                 </div>
+                <div id="ticket-time-reminder">${!isWaiting && !isFinished ? buildProtoTimeReminderHtml(ticket, state.parkingSecondsElapsed) : ''}</div>
               </div>
 
               <!-- Action Buttons Simulasi Antar Peran -->
@@ -2262,38 +2307,41 @@
               </div>
 
               ${myGarages.map((g) => `
-                <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
-                  <div class="flex justify-between items-start">
-                    <div>
-                      <div class="flex items-center gap-2">
+                <div class="bg-white rounded-2xl overflow-hidden shadow-sm border border-slate-100">
+                  <div class="relative h-32 bg-slate-100 overflow-hidden">
+                    <img src="${g.photo || './assets/spots/spot-1.jpg'}" alt="${g.name}" class="w-full h-full object-cover">
+                    <span class="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold rounded-full shadow-xs ${g.isOpen ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}">
+                      ${g.isOpen ? '● Buka' : '● Tutup'}
+                    </span>
+                  </div>
+                  <div class="p-4 space-y-3">
+                    <div class="flex justify-between items-start">
+                      <div>
                         <h4 class="font-bold text-slate-900 text-sm">${g.name}</h4>
-                        <span class="px-2 py-0.5 text-[10px] font-semibold rounded ${g.isOpen ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}">
-                          ${g.isOpen ? 'Buka' : 'Tutup'}
-                        </span>
+                        <p class="text-xs text-slate-500 mt-0.5">${g.address}</p>
+                        <p class="text-[11px] text-emerald-700 font-semibold mt-0.5">Petugas Jukir: ${g.jukirName || 'Slamet Riyadi (ID: JK-01)'}</p>
                       </div>
-                      <p class="text-xs text-slate-500 mt-0.5">${g.address}</p>
-                      <p class="text-[11px] text-emerald-700 font-semibold mt-0.5">Petugas Jukir: ${g.jukirName || 'Slamet Riyadi (ID: JK-01)'}</p>
                     </div>
-                  </div>
-                  <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-100">
-                    <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                      <div class="text-slate-400 text-[10px]">Slot Mobil</div>
-                      <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedCar || 0} / ${g.slotsCar} Terpakai</div>
-                      <div class="text-[10px] text-emerald-600 font-semibold mt-0.5">Tarif: ${formatIDR(g.priceFlatCar)} / 3 Jam</div>
+                    <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-100">
+                      <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                        <div class="text-slate-400 text-[10px]">Slot Mobil</div>
+                        <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedCar || 0} / ${g.slotsCar} Terpakai</div>
+                        <div class="text-[10px] text-emerald-600 font-semibold mt-0.5">Tarif: ${formatIDR(g.priceFlatCar)} / 3 Jam</div>
+                      </div>
+                      <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                        <div class="text-slate-400 text-[10px]">Slot Motor</div>
+                        <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedBike || 0} / ${g.slotsBike} Terpakai</div>
+                        <div class="text-[10px] text-emerald-600 font-semibold mt-0.5">Tarif: ${formatIDR(g.priceFlatBike)} / 3 Jam</div>
+                      </div>
                     </div>
-                    <div class="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                      <div class="text-slate-400 text-[10px]">Slot Motor</div>
-                      <div class="font-bold text-slate-800 text-sm mt-0.5">${g.occupiedBike || 0} / ${g.slotsBike} Terpakai</div>
-                      <div class="text-[10px] text-emerald-600 font-semibold mt-0.5">Tarif: ${formatIDR(g.priceFlatBike)} / 3 Jam</div>
+                    <div class="flex gap-2 pt-1">
+                      <button onclick="toggleGarageOpen('${g.id}')" class="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl transition cursor-pointer">
+                        ${g.isOpen ? 'Tutup Sementara' : 'Buka Garasi'}
+                      </button>
+                      <button onclick="state.editGarageTarget = myGarages.find(x => x.id === '${g.id}'); state.tempEditGaragePhoto = null; render();" class="px-3 py-2 bg-slate-900 hover:bg-black text-white text-xs font-semibold rounded-xl transition cursor-pointer">
+                        Edit &amp; Foto
+                      </button>
                     </div>
-                  </div>
-                  <div class="flex gap-2 pt-1">
-                    <button onclick="toggleGarageOpen('${g.id}')" class="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl transition cursor-pointer">
-                      ${g.isOpen ? 'Tutup Sementara' : 'Buka Garasi'}
-                    </button>
-                    <button onclick="state.editGarageTarget = myGarages.find(x => x.id === '${g.id}'); render();" class="px-3 py-2 bg-slate-900 hover:bg-black text-white text-xs font-semibold rounded-xl transition cursor-pointer">
-                      Edit Garasi &amp; Jukir
-                    </button>
                   </div>
                 </div>
               `).join('')}
@@ -2307,18 +2355,55 @@
       `;
     }
 
+    function handleProtoPhotoSelect(inputEl, mode) {
+      const file = inputEl?.files?.[0];
+      if (!file) return;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        showToast('Format foto harus JPG, PNG, atau WebP.');
+        inputEl.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const dataUrl = ev.target.result;
+        if (mode === 'new') {
+          state.tempNewGaragePhoto = dataUrl;
+          const img = document.getElementById('proto_new_photo_preview');
+          if (img) { img.src = dataUrl; img.classList.remove('hidden'); }
+          const lbl = document.getElementById('proto_new_photo_label');
+          if (lbl) lbl.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+        } else {
+          state.tempEditGaragePhoto = dataUrl;
+          const img = document.getElementById('proto_edit_photo_preview');
+          if (img) img.src = dataUrl;
+          const lbl = document.getElementById('proto_edit_photo_label');
+          if (lbl) lbl.textContent = `Foto baru siap disimpan: ${file.name}`;
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
     function renderEditGarageModal() {
       if (!state.editGarageTarget) return '';
       const g = state.editGarageTarget;
       return `
         <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative max-h-[90vh] overflow-y-auto">
-            <button type="button" onclick="state.editGarageTarget = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
-            <h3 class="text-base font-bold text-slate-900">Edit Garasi &amp; Penugasan Jukir</h3>
+            <button type="button" onclick="state.editGarageTarget = null; state.tempEditGaragePhoto = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+            <h3 class="text-base font-bold text-slate-900">Edit Garasi, Foto &amp; Penugasan Jukir</h3>
             <p class="text-[11px] text-slate-500 mt-0.5">Terparkir saat ini: ${g.occupiedCar || 0} mobil, ${g.occupiedBike || 0} motor</p>
             <form onsubmit="handleSaveEditGarage(event)" class="space-y-3 mt-4 text-xs">
               <div><label class="block font-semibold text-slate-700 mb-1">Nama Garasi *</label><input id="eg_name" type="text" required value="${g.name}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
               <div><label class="block font-semibold text-slate-700 mb-1">Alamat Lengkap *</label><input id="eg_address" type="text" required value="${g.address}" class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-medium"></div>
+              <div class="p-2.5 bg-slate-50 border border-dashed border-slate-300 rounded-xl space-y-2">
+                <div class="flex items-center justify-between">
+                  <label class="font-semibold text-slate-700">Foto Lokasi Garasi</label>
+                  <span class="text-[10px] text-emerald-700 font-semibold">JPG/PNG/WebP</span>
+                </div>
+                <img id="proto_edit_photo_preview" src="${state.tempEditGaragePhoto || g.photo || './assets/spots/spot-1.jpg'}" alt="Foto garasi" class="w-full h-28 object-cover rounded-lg border border-slate-200">
+                <input type="file" accept="image/jpeg,image/png,image/webp" onchange="handleProtoPhotoSelect(this, 'edit')" class="block w-full text-[11px] text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-slate-900 file:text-white cursor-pointer">
+                <p id="proto_edit_photo_label" class="text-[10px] text-slate-500">Pilih foto baru bila ingin memperbarui tampilan lokasi.</p>
+              </div>
               <div class="grid grid-cols-2 gap-2">
                 <div><label class="block font-semibold text-slate-700 mb-1">Slot Mobil (min. ${g.occupiedCar || 0})</label><input id="eg_car" type="number" min="${g.occupiedCar || 0}" max="50" value="${g.slotsCar}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
                 <div><label class="block font-semibold text-slate-700 mb-1">Slot Motor (min. ${g.occupiedBike || 0})</label><input id="eg_bike" type="number" min="${g.occupiedBike || 0}" max="100" value="${g.slotsBike}" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"></div>
@@ -2345,6 +2430,10 @@
       const slotsCar = parseInt(document.getElementById('eg_car').value, 10) || 0;
       const slotsBike = parseInt(document.getElementById('eg_bike').value, 10) || 0;
       const attId = document.getElementById('eg_attendant').value;
+      if ((slotsCar + slotsBike) <= 0) {
+        showToast('Minimal harus ada 1 slot mobil atau motor.');
+        return;
+      }
       if (slotsCar < (g.occupiedCar || 0) || slotsBike < (g.occupiedBike || 0)) {
         showToast('Kuota tidak boleh lebih kecil dari kendaraan yang sedang terparkir!');
         return;
@@ -2356,19 +2445,27 @@
       g.slotsBike = slotsBike;
       g.attendantId = att.id;
       g.jukirName = `${att.name} (ID: ${att.id})`;
+      if (state.tempEditGaragePhoto) {
+        g.photo = state.tempEditGaragePhoto;
+      }
 
       const sp = SPOTS.find(s => s.id === g.id);
       if (sp) {
         sp.name = name;
         sp.shortName = name.split(' ').slice(0, 2).join(' ');
         sp.address = address;
+        sp.category = slotsCar > 0 ? 'Mobil' : 'Motor';
         sp.totalSlots = slotsCar > 0 ? slotsCar : slotsBike;
         sp.attendantId = att.id;
         sp.jukirName = g.jukirName;
         sp.jukirPhone = att.phone;
+        if (state.tempEditGaragePhoto) {
+          sp.photo = state.tempEditGaragePhoto;
+        }
       }
       state.editGarageTarget = null;
-      showToast(`Garasi "${name}" & penugasan Jukir (${att.name}) diperbarui!`);
+      state.tempEditGaragePhoto = null;
+      showToast(`Garasi "${name}" & foto lokasi berhasil diperbarui!`);
       render();
     }
 
@@ -2378,9 +2475,9 @@
       return `
         <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div class="bg-white rounded-3xl p-5 w-full max-w-sm text-left shadow-2xl relative max-h-[90vh] overflow-y-auto">
-            <button onclick="state.addGarageModal = false; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
+            <button type="button" onclick="state.addGarageModal = false; state.tempNewGaragePhoto = null; render();" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer">${Icons.close}</button>
             <h3 class="text-base font-bold text-slate-900">Form Pendaftaran Lahan Garasi</h3>
-            <p class="text-xs text-slate-500 mt-0.5">Daftarkan kapasitas lahan Anda ke dalam sistem.</p>
+            <p class="text-xs text-slate-500 mt-0.5">Daftarkan kapasitas &amp; foto lokasi lahan Anda ke dalam sistem.</p>
 
             <form onsubmit="handleSaveNewGarage(event)" class="space-y-3 mt-4 text-xs">
               <div>
@@ -2391,14 +2488,23 @@
                 <label class="block font-semibold text-slate-700 mb-1">Alamat Lengkap *</label>
                 <textarea id="new_garage_address" rows="2" placeholder="Contoh: Jl. Bunga Cengkeh No. 22, Lowokwaru" required class="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-slate-900 font-medium text-slate-900"></textarea>
               </div>
+              <div class="p-2.5 bg-slate-50 border border-dashed border-slate-300 rounded-xl space-y-2">
+                <div class="flex items-center justify-between">
+                  <label class="font-semibold text-slate-700">Foto Lokasi Garasi (JPG/PNG)</label>
+                  <span class="text-[10px] text-emerald-700 font-semibold">Opsional</span>
+                </div>
+                <img id="proto_new_photo_preview" src="" alt="Pratinjau foto" class="hidden w-full h-28 object-cover rounded-lg border border-slate-200">
+                <input type="file" accept="image/jpeg,image/png,image/webp" onchange="handleProtoPhotoSelect(this, 'new')" class="block w-full text-[11px] text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-slate-900 file:text-white cursor-pointer">
+                <p id="proto_new_photo_label" class="text-[10px] text-slate-500">Unggah foto fisik garasi/gerbang agar pengemudi mudah mengenali lokasi.</p>
+              </div>
               <div class="grid grid-cols-2 gap-2">
                 <div>
                   <label class="block font-semibold text-slate-700 mb-1">Slot Mobil *</label>
-                  <input id="new_garage_car_slots" type="number" min="1" max="50" value="3" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-slate-900 font-bold text-slate-900">
+                  <input id="new_garage_car_slots" type="number" min="0" max="50" value="3" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-slate-900 font-bold text-slate-900">
                 </div>
                 <div>
                   <label class="block font-semibold text-slate-700 mb-1">Slot Motor *</label>
-                  <input id="new_garage_bike_slots" type="number" min="1" max="100" value="6" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-slate-900 font-bold text-slate-900">
+                  <input id="new_garage_bike_slots" type="number" min="0" max="100" value="6" required class="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-slate-900 font-bold text-slate-900">
                 </div>
               </div>
 
@@ -2407,7 +2513,7 @@
               </div>
 
               <button type="submit" class="h-11 w-full bg-slate-900 hover:bg-black active:scale-95 text-white font-bold rounded-xl shadow-sm transition cursor-pointer mt-2">
-                Simpan & Aktifkan Lahan
+                Simpan &amp; Aktifkan Lahan
               </button>
             </form>
           </div>
@@ -2417,10 +2523,15 @@
 
     function handleSaveNewGarage(e) {
       e.preventDefault();
-      const name = document.getElementById('new_garage_name').value;
-      const address = document.getElementById('new_garage_address').value;
-      const carSlots = parseInt(document.getElementById('new_garage_car_slots').value) || 2;
-      const bikeSlots = parseInt(document.getElementById('new_garage_bike_slots').value) || 5;
+      const name = document.getElementById('new_garage_name').value.trim();
+      const address = document.getElementById('new_garage_address').value.trim();
+      const carSlots = parseInt(document.getElementById('new_garage_car_slots').value, 10) || 0;
+      const bikeSlots = parseInt(document.getElementById('new_garage_bike_slots').value, 10) || 0;
+      if ((carSlots + bikeSlots) <= 0) {
+        showToast('Minimal harus mengisi 1 slot mobil atau motor.');
+        return;
+      }
+      const chosenPhoto = state.tempNewGaragePhoto || `./assets/spots/spot-${(SPOTS.length % 8) + 1}.jpg`;
 
       const newGar = {
         id: String(Date.now()),
@@ -2432,6 +2543,9 @@
         occupiedBike: 0,
         priceFlatCar: 8000,
         priceFlatBike: 3000,
+        attendantId: 'JK-01',
+        jukirName: 'Slamet Riyadi (ID: JK-01)',
+        photo: chosenPhoto,
         isOpen: true
       };
 
@@ -2452,15 +2566,17 @@
         priceMobil: 8000,
         isFull: false,
         isOpen: true,
-        jukirName: 'Petugas Mitra Baru (ID: JK-15)',
-        jukirPhone: '0812-0000-1122',
+        attendantId: 'JK-01',
+        jukirName: 'Slamet Riyadi (ID: JK-01)',
+        jukirPhone: '0878-9988-7766',
         accessNote: address,
         facilities: ['Mitra Baru Terverifikasi', 'Dijaga Jukir', 'Akses Mudah'],
-        photo: 'https://images.unsplash.com/photo-1590674899484-d5640e854abe?w=600&auto=format&fit=crop&q=80',
+        photo: chosenPhoto,
         top: '40%',
         left: '62%'
       });
       state.addGarageModal = false;
+      state.tempNewGaragePhoto = null;
       showToast('Lahan "' + name + '" aktif & tampil di peta Pengemudi!');
       render();
     }

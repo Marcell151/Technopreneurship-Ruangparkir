@@ -76,6 +76,16 @@ try {
     }
     $pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
 
+    // Bersihkan file unggahan sementara di assets/uploads (kecuali .gitkeep) agar kembali bersih
+    $uploadDir = __DIR__ . '/../assets/uploads';
+    if (is_dir($uploadDir)) {
+        foreach (glob($uploadDir . '/spot_*') ?: [] as $tmpFile) {
+            if (is_file($tmpFile)) {
+                @unlink($tmpFile);
+            }
+        }
+    }
+
     // Bersihkan sesi login aktif agar kembali ke halaman Login dengan state segar
     $_SESSION = [];
     if (ini_get('session.use_cookies')) {
